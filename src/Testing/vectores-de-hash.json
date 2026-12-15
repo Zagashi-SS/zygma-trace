@@ -1,0 +1,129 @@
+{
+    "receta": "HMAC-SHA256 con la llave sobre los campos unidos con |, en el orden de computeHash(). «mensaje» es el texto firmado.",
+    "llave": "vectores-de-la-bateria",
+    "zona_de_la_app": "America/Mexico_City",
+    "activity_log": [
+        {
+            "caso": "Génesis: sin usuario, sin contexto y sin eslabón previo",
+            "fila": {
+                "id": "0193b6a0-0000-7000-8000-000000000001",
+                "user_id": null,
+                "user_name": null,
+                "event": "logout",
+                "subject_type": null,
+                "subject_id": null,
+                "context": null,
+                "ip": "127.0.0.1",
+                "user_agent": "Mozilla/5.0 (X11; Linux x86_64)",
+                "session_hash": null,
+                "trace_id": null,
+                "occurred_at": "2026-12-14 16:30:15+00"
+            },
+            "previo": null,
+            "mensaje": "0193b6a0-0000-7000-8000-000000000001|||logout||||127.0.0.1|Mozilla/5.0 (X11; Linux x86_64)|||2026-12-14T16:30:15+00:00|",
+            "hash": "6982c5f74a816baaf638eba48580daa2f0d8c0b01fd09479e32bd8cb83bfed27"
+        },
+        {
+            "caso": "Contexto con las claves desordenadas, anidado, con acento y diagonal",
+            "fila": {
+                "id": "0193b6a0-0000-7000-8000-000000000002",
+                "user_id": 7,
+                "user_name": "Oscar Prueba",
+                "event": "contacts_imported",
+                "subject_type": "App\\Models\\User",
+                "subject_id": "7",
+                "context": "{\"file\": \"ejemplo-de-contactos.xlsx\", \"origen\": {\"zona\": \"Mérida/Centro\", \"activo\": true}, \"entraron\": 3}",
+                "ip": "127.0.0.1",
+                "user_agent": "Mozilla/5.0 (X11; Linux x86_64)",
+                "session_hash": null,
+                "trace_id": "0193b6a0-0000-7000-8000-0000000000aa",
+                "occurred_at": "2026-12-14 16:31:00+00"
+            },
+            "previo": "6982c5f74a816baaf638eba48580daa2f0d8c0b01fd09479e32bd8cb83bfed27",
+            "mensaje": "0193b6a0-0000-7000-8000-000000000002|7|Oscar Prueba|contacts_imported|App\\Models\\User|7|{\"entraron\":3,\"file\":\"ejemplo-de-contactos.xlsx\",\"origen\":{\"activo\":true,\"zona\":\"M\\u00e9rida\\/Centro\"}}|127.0.0.1|Mozilla/5.0 (X11; Linux x86_64)||0193b6a0-0000-7000-8000-0000000000aa|2026-12-14T16:31:00+00:00|6982c5f74a816baaf638eba48580daa2f0d8c0b01fd09479e32bd8cb83bfed27",
+            "hash": "f3b787c241204bf0258db6c68e4363f786ebb0209fdd66139ebcd8fc15df5917"
+        },
+        {
+            "caso": "IPv6 sin forma canónica (se firma tal cual) y fecha en otra zona con microsegundos (se firma en UTC, sin ellos)",
+            "fila": {
+                "id": "0193b6a0-0000-7000-8000-000000000003",
+                "user_id": 7,
+                "user_name": "Oscar Prueba",
+                "event": "logout",
+                "subject_type": null,
+                "subject_id": null,
+                "context": null,
+                "ip": "2001:0DB8:0000:0000:0000:0000:0000:0001",
+                "user_agent": "Mozilla/5.0 (X11; Linux x86_64)",
+                "session_hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+                "trace_id": "0193b6a0-0000-7000-8000-0000000000aa",
+                "occurred_at": "2026-12-14 10:32:45.654321-06"
+            },
+            "previo": "f3b787c241204bf0258db6c68e4363f786ebb0209fdd66139ebcd8fc15df5917",
+            "mensaje": "0193b6a0-0000-7000-8000-000000000003|7|Oscar Prueba|logout||||2001:0DB8:0000:0000:0000:0000:0000:0001|Mozilla/5.0 (X11; Linux x86_64)|9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08|0193b6a0-0000-7000-8000-0000000000aa|2026-12-14T16:32:45+00:00|f3b787c241204bf0258db6c68e4363f786ebb0209fdd66139ebcd8fc15df5917",
+            "hash": "f08c7652f456b6a2b753b6e04f38eaf0ff602e3a206761a6d22751b88966bf23"
+        }
+    ],
+    "audits": [
+        {
+            "caso": "Génesis: alta de un contacto",
+            "fila": {
+                "user_type": "App\\Models\\User",
+                "user_id": 7,
+                "event": "created",
+                "auditable_type": "App\\Models\\Contact",
+                "auditable_id": "0193b6a0-0000-7000-8000-0000000000c1",
+                "old_values": "[]",
+                "new_values": "{\"name\":\"Pepe\",\"alias\":null}",
+                "url": "https://sistema.example/contactos",
+                "ip_address": "127.0.0.1",
+                "user_agent": "Mozilla/5.0 (X11; Linux x86_64)",
+                "tags": "canal:web,traza:0193b6a0-0000-7000-8000-0000000000aa",
+                "created_at": "2026-12-14 10:30:15"
+            },
+            "previo": null,
+            "mensaje": "App\\Models\\User|7|created|App\\Models\\Contact|0193b6a0-0000-7000-8000-0000000000c1|[]|{\"name\":\"Pepe\",\"alias\":null}|https://sistema.example/contactos|127.0.0.1|Mozilla/5.0 (X11; Linux x86_64)|canal:web,traza:0193b6a0-0000-7000-8000-0000000000aa|2026-12-14T10:30:15-06:00|",
+            "hash": "61dc58778577b85f67c228540e297434a09b7de90f032da38ea4f08d01223b53"
+        },
+        {
+            "caso": "Cambio con varias llaves y acentos, en el texto que guarda Postgres: compacto, con el acento escapado y en bruto al hash",
+            "fila": {
+                "user_type": "App\\Models\\User",
+                "user_id": 7,
+                "event": "updated",
+                "auditable_type": "App\\Models\\Contact",
+                "auditable_id": "0193b6a0-0000-7000-8000-0000000000c1",
+                "old_values": "{\"alias\":null,\"relationship\":\"Pap\\u00e1\"}",
+                "new_values": "{\"alias\":\"Pep\\u00e9\",\"relationship\":\"Mam\\u00e1\"}",
+                "url": "https://sistema.example/contactos",
+                "ip_address": "127.0.0.1",
+                "user_agent": "Mozilla/5.0 (X11; Linux x86_64)",
+                "tags": "canal:web,traza:0193b6a0-0000-7000-8000-0000000000aa",
+                "created_at": "2026-12-14 10:31:00"
+            },
+            "previo": "61dc58778577b85f67c228540e297434a09b7de90f032da38ea4f08d01223b53",
+            "mensaje": "App\\Models\\User|7|updated|App\\Models\\Contact|0193b6a0-0000-7000-8000-0000000000c1|{\"alias\":null,\"relationship\":\"Pap\\u00e1\"}|{\"alias\":\"Pep\\u00e9\",\"relationship\":\"Mam\\u00e1\"}|https://sistema.example/contactos|127.0.0.1|Mozilla/5.0 (X11; Linux x86_64)|canal:web,traza:0193b6a0-0000-7000-8000-0000000000aa|2026-12-14T10:31:00-06:00|61dc58778577b85f67c228540e297434a09b7de90f032da38ea4f08d01223b53",
+            "hash": "f4ba3de989fa76b30ce1e6378f7acb56cea6bd60c1ca48b78adb73858d1d18bc"
+        },
+        {
+            "caso": "IPv6 sin forma canónica (se firma canónica), sin usuario y la fecha en la zona de la app",
+            "fila": {
+                "user_type": null,
+                "user_id": null,
+                "event": "deleted",
+                "auditable_type": "App\\Models\\Contact",
+                "auditable_id": "0193b6a0-0000-7000-8000-0000000000c1",
+                "old_values": "{\"name\":\"Pepe\"}",
+                "new_values": "[]",
+                "url": "console",
+                "ip_address": "2001:0DB8:0000:0000:0000:0000:0000:0001",
+                "user_agent": null,
+                "tags": "canal:consola",
+                "created_at": "2026-12-14 10:32:45"
+            },
+            "previo": "f4ba3de989fa76b30ce1e6378f7acb56cea6bd60c1ca48b78adb73858d1d18bc",
+            "mensaje": "||deleted|App\\Models\\Contact|0193b6a0-0000-7000-8000-0000000000c1|{\"name\":\"Pepe\"}|[]|console|2001:db8::1||canal:consola|2026-12-14T10:32:45-06:00|f4ba3de989fa76b30ce1e6378f7acb56cea6bd60c1ca48b78adb73858d1d18bc",
+            "hash": "c156fc7f05bdfaf060c9ac57729c5e78a9c96584d5582449f073aeb6de4781bb"
+        }
+    ]
+}

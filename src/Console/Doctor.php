@@ -1,0 +1,237 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Zygma\Trace\Console;
+
+use Carbon\CarbonImmutable;
+use Closure;
+use Zygma\Trace\ChainRegistry;
+use Zygma\Trace\Diagnostics\Finding;
+use Zygma\Trace\Diagnostics\Severity;
+use Zygma\Trace\Engines\Engine;
+use Zygma\Trace\Models\Audit;
+use Zygma\Trace\Support\AuditTagsResolver;
+use Illuminate\Console\Command;
+use Illuminate\Database\Connection;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Http\Middleware\TrustProxies;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use PDOException;
+use RuntimeException;
+
+/**
+ * Revisa lo que una prueba no ve de una instalación: el servidor, el esquema
+ * real, quién puede tocar las tablas y la config del anfitrión.
+ *
+ * Corre con la cuenta de la app, porque revisa lo que esa cuenta puede hacer.
+ * En `production` cualquier falla da código de salida distinto de cero; fuera
+ * de ahí las fallas se muestran como avisos.
+ */
+class Doctor extends Command
+{
+    /** Las formas de declarar que cualquiera es un proxy de confianza: el comodín, quien llame y las redes que abarcan todo. */
+    private const array ANY_PROXY = ['*', '**', 'REMOTE_ADDR', '0.0.0.0/0', '::/0'];
+
+    /** Con una verificación al día y su margen, una cabeza más vieja que esto dice que el schedule no corre. */
+    private const int STALE_AFTER_HOURS = 48;
+
+    protected $signature = 'activity:doctor
+        {--owner= : Una conexión de config/database.php con la cuenta que migra, para revisar lo que la cuenta de la app no puede ver}';
+
+    protected $description = 'Revisa que la trazabilidad quedó bien instalada y dice qué falta';
+
+    public function handle(): int
+    {
+        $enProduccion = $this->laravel->environment('production');
+        $fallas = 0;
+
+        foreach ($this->hallazgos() as $hallazgo) {
+            $esFalla = $hallazgo->severity === Severity::Failure;
+            $fallas += $esFalla ? 1 : 0;
+
+            $this->line(match (true) {
+                $esFalla && $enProduccion => '<error>FALLA </error> ',
+                $esFalla, $hallazgo->severity === Severity::Warning => '<comment>AVISO </comment> ',
+                $hallazgo->severity === Severity::Note => 'LÍMITE ',
+                default => '<info>BIEN  </info> ',
+            }.$hallazgo->message);
+        }
+
+        $this->newLine();
+
+        if ($fallas > 0 && $enProduccion) {
+            $this->error("La trazabilidad no está bien instalada: {$fallas} ".($fallas === 1 ? 'falla' : 'fallas').'.');
+
+            return self::FAILURE;
+        }
+
+        // Fuera de `production` nada detiene, pero un «sin fallas» a secas diría lo que no es.
+        $fallas > 0
+            ? $this->warn("Avisos que en production serían fallas: {$fallas}.")
+            : $this->info('Sin fallas.');
+
+        return self::SUCCESS;
+    }
+
+    /** @return list<Finding> */
+    private function hallazgos(): array
+    {
+        return [
+            ...$this->delMotor(),
+            ...$this->deLaCadena(),
+            ...$this->deOwenIt(),
+            ...$this->delAnfitrion(),
+        ];
+    }
+
+    /**
+     * Lo que se revisa en la base: lo que solo el motor sabe, conexión por
+     * conexión, y la última verificación de cada cadena. Con un motor que el
+     * paquete no soporta, no hay más que decir de la base.
+     *
+     * @return list<Finding>
+     */
+    private function delMotor(): array
+    {
+        try {
+            $motor = $this->laravel->make(Engine::class);
+        } catch (RuntimeException $error) {
+            return [Finding::failure($error->getMessage().' Apunta la conexión de la actividad (ACTIVITY_DB_CONNECTION, o la principal) a uno de esos dos motores.')];
+        }
+
+        $hallazgos = [];
+        $dueno = null;
+
+        if (filled($nombre = $this->option('owner'))) {
+            if (is_array(config("database.connections.{$nombre}"))) {
+                $dueno = DB::connection($nombre);
+            } else {
+                $hallazgos[] = Finding::failure("La conexión «{$nombre}» de --owner no está en config/database.php. Declárala ahí, con la cuenta que migra.");
+            }
+        }
+
+        $donde = fn (Connection $conexion): array => [$conexion->getConfig('host'), $conexion->getConfig('port'), $conexion->getConfig('unix_socket'), $conexion->getDatabaseName()];
+        $porConexion = [];
+
+        foreach (ChainRegistry::all() as $tabla => $modelo) {
+            $porConexion[(new $modelo)->getConnection()->getName()][$tabla] = $modelo;
+        }
+
+        foreach ($porConexion as $nombre => $cadenas) {
+            try {
+                $app = DB::connection($nombre);
+                // La conexión de quien migra solo sirve si entra a esta misma base, en este mismo servidor.
+                $suDueno = $dueno !== null && $donde($dueno) == $donde($app) ? $dueno : null;
+
+                array_push($hallazgos, ...$motor->diagnose($app, $suDueno, $cadenas), ...$this->deLaUltimaVerificacion($cadenas));
+            } catch (PDOException $error) {
+                $hallazgos[] = Finding::failure("No se pudo revisar la conexión «{$nombre}»: {$error->getMessage()}");
+            }
+        }
+
+        return $hallazgos;
+    }
+
+    /** @return list<Finding> */
+    private function deLaCadena(): array
+    {
+        $publicada = ' Si publicaste config/activity.php, su `chain` tiene que traer `key` y `heads_to`: lo que no traiga queda sin valor.';
+
+        return [
+            filled(config('activity.chain.key'))
+                ? Finding::ok('La cadena tiene su llave.')
+                : Finding::failure('Falta la llave de la cadena: sin ella ningún eslabón se puede firmar. Genera una, guárdala fuera de la base y ponla en AUDIT_CHAIN_KEY.'.$publicada),
+            filled(config('activity.chain.heads_to'))
+                ? Finding::ok('El ancla tiene destino: '.config('activity.chain.heads_to').'.')
+                : Finding::failure('Falta el destino del ancla: sin él nadie fuera del servidor guarda la cabeza de cada cadena. Pon un correo en AUDIT_HEADS_TO.'.$publicada),
+        ];
+    }
+
+    /** @return list<Finding> */
+    private function deOwenIt(): array
+    {
+        $usa = fn (string $clave, string $clase): bool => is_string(config($clave)) && is_a(config($clave), $clase, true);
+
+        return [
+            $usa('audit.implementation', Audit::class)
+                ? Finding::ok('owen-it guarda con el Audit del paquete.')
+                : Finding::failure('owen-it no guarda con el Audit del paquete: sus registros no se encadenan. En config/audit.php, pon `implementation` en '.Audit::class.'.'),
+            $usa('audit.resolvers.tags', AuditTagsResolver::class)
+                ? Finding::ok('owen-it usa el resolvedor de tags del paquete.')
+                : Finding::failure('owen-it no usa el resolvedor de tags del paquete: los registros salen sin canal ni traza. En config/audit.php, pon `resolvers.tags` en '.AuditTagsResolver::class.'.'),
+            config('audit.console') === true
+                ? Finding::ok('owen-it audita también la consola.')
+                : Finding::failure('owen-it no audita lo que cambia un comando, un seeder ni un job. En config/audit.php, pon `console` en true.'),
+        ];
+    }
+
+    /** @return list<Finding> */
+    private function delAnfitrion(): array
+    {
+        $proveedor = (string) config('activity.actor.provider');
+        $proxies = $this->proxiesDeConfianza();
+        $cola = (string) config('queue.default');
+        $driver = (string) config("queue.connections.{$cola}.driver");
+
+        return [
+            is_array(config("auth.providers.{$proveedor}"))
+                ? Finding::ok("El actor de cada hecho se busca en el proveedor «{$proveedor}».")
+                : Finding::failure("activity.actor.provider apunta a «{$proveedor}», que no está en auth.providers: cada evento trazable con actor fallaría. Pon ahí el proveedor donde viven tus usuarios."),
+            array_intersect($proxies, self::ANY_PROXY) !== []
+                ? Finding::failure('Los proxies de confianza están abiertos ('.implode(', ', array_intersect($proxies, self::ANY_PROXY)).'): la IP y la ubicación de cada hecho, y la IP de cada auditoría, las diría el cliente, que puede mandar esas cabeceras. Declara las direcciones de tus proxies en trustProxies(at: [...]), en bootstrap/app.php.')
+                : Finding::ok('Los proxies de confianza están acotados.'),
+            // Por el driver y no por el nombre: una conexión puede llamarse de otro modo y ser `sync`.
+            $driver === 'sync'
+                ? Finding::failure("La cola por defecto («{$cola}») usa el driver sync: los hechos se escriben dentro de la petición. Define QUEUE_CONNECTION con una cola de verdad y deja un worker corriendo.")
+                : Finding::ok("Los hechos se escriben por la cola «{$cola}», con el driver {$driver}: si ese driver usa un worker, tiene que estar corriendo."),
+        ];
+    }
+
+    /**
+     * Lo que el anfitrión declaró con `trustProxies(at: …)`, que Laravel guarda
+     * sin una forma pública de leerlo, o la config de respaldo. Una lista
+     * puede venir como texto separado por comas.
+     *
+     * @return list<string>
+     */
+    private function proxiesDeConfianza(): array
+    {
+        $proxies = Closure::bind(fn () => TrustProxies::$alwaysTrustProxies, null, TrustProxies::class)() ?: config('trustedproxy.proxies');
+
+        return array_values(array_map(trim(...), is_string($proxies) ? explode(',', $proxies) : Arr::wrap($proxies)));
+    }
+
+    /**
+     * Cada cadena registrada guarda su cabeza al verificarse. Sin una cabeza
+     * reciente nadie notaría que le borraron la cola.
+     *
+     * @param  array<string, class-string<Model>>  $cadenas
+     * @return list<Finding>
+     */
+    private function deLaUltimaVerificacion(array $cadenas): array
+    {
+        $hallazgos = [];
+
+        foreach ($cadenas as $tabla => $modelo) {
+            if (! Schema::connection((new $modelo)->getConnectionName())->hasTable($tabla)) {
+                continue;
+            }
+
+            $cabeza = $modelo::lastHead();
+            $programa = 'Programa su comando de verificación en el schedule del anfitrión, antes de chains:send-heads.';
+
+            $hallazgos[] = match (true) {
+                // Una cadena sin filas no guarda cabeza: no hay nada que exigirle todavía.
+                $cabeza === null && $modelo::query()->doesntExist() => Finding::ok("La cadena «{$tabla}» está vacía: todavía no hay nada que verificar."),
+                $cabeza === null => Finding::failure("La cadena «{$tabla}» nunca se ha verificado. Corre su comando de verificación. {$programa} Si ya se había verificado, el disco `local` no se conservó entre despliegues: sin él no se nota una cola borrada."),
+                CarbonImmutable::parse($cabeza['at'])->lt(now()->subHours(self::STALE_AFTER_HOURS)) => Finding::failure("La cadena «{$tabla}» se verificó por última vez hace más de ".self::STALE_AFTER_HOURS." horas, el {$cabeza['at']}. {$programa}"),
+                default => Finding::ok("La cadena «{$tabla}» se verificó el {$cabeza['at']}."),
+            };
+        }
+
+        return $hallazgos;
+    }
+}

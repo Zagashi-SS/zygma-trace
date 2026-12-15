@@ -1,0 +1,45 @@
+{
+    "name": "zygma/trace",
+    "description": "Activity traceability for Laravel: what changed, who did it and from where, with proof that nobody altered the record.",
+    "type": "library",
+    "license": "proprietary",
+    "require": {
+        "php": "^8.5",
+        "ext-pdo": "*",
+        "ext-posix": "*",
+        "laravel/framework": "^13.0",
+        "owen-it/laravel-auditing": "^14.0"
+    },
+    "require-dev": {
+        "fakerphp/faker": "^1.23",
+        "laravel/pint": "^1.0",
+        "orchestra/testbench": "^11.0",
+        "phpunit/phpunit": "^12.0"
+    },
+    "suggest": {
+        "fakerphp/faker": "Para usar Activity::factory() en las pruebas del sistema.",
+        "phpunit/phpunit": "Para correr la batería de aceptación (Testing\\AcceptanceBattery) en las pruebas del sistema."
+    },
+    "autoload": {
+        "psr-4": {
+            "Zygma\\Trace\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Zygma\\Trace\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Zygma\\Trace\\TraceServiceProvider"
+            ]
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
