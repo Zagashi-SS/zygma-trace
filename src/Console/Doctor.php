@@ -187,6 +187,10 @@ class Doctor extends Command
             $driver === 'sync'
                 ? Finding::failure("La cola por defecto («{$cola}») usa el driver sync: los hechos se escriben dentro de la petición. Define QUEUE_CONNECTION con una cola de verdad y deja un worker corriendo.")
                 : Finding::ok("Los hechos se escriben por la cola «{$cola}», con el driver {$driver}: si ese driver usa un worker, tiene que estar corriendo."),
+            // Apagado es como nace y no es una falla, pero sin decirlo una instalación sin un solo hecho se ve igual que una sana.
+            config('activity.enabled') === true
+                ? Finding::ok('El registro de actividad está encendido: los accesos y los demás hechos se anotan.')
+                : new Finding(Severity::Warning, 'El registro de actividad está apagado: no se anota ningún acceso ni ningún otro hecho. Así nace, porque guarda IP y ubicación. Se enciende con ACTIVITY_LOG_ENABLED=true cuando el aviso de privacidad del sistema declare lo que registra. Después, si la config está en caché, se rehace con php artisan config:cache, y se reinicia el worker, que ya leyó la configuración: php artisan queue:restart.'),
         ];
     }
 
@@ -226,7 +230,8 @@ class Doctor extends Command
             $hallazgos[] = match (true) {
                 // Una cadena sin filas no guarda cabeza: no hay nada que exigirle todavía.
                 $cabeza === null && $modelo::query()->doesntExist() => Finding::ok("La cadena «{$tabla}» está vacía: todavía no hay nada que verificar."),
-                $cabeza === null => Finding::failure("La cadena «{$tabla}» nunca se ha verificado. Corre su comando de verificación. {$programa} Si ya se había verificado, el disco `local` no se conservó entre despliegues: sin él no se nota una cola borrada."),
+                // Sigue siendo falla aunque la fila sea de hace un minuto: la primera verificación con filas va a mano (DTR-42).
+                $cabeza === null => Finding::failure("La cadena «{$tabla}» nunca se ha verificado. La primera verificación con filas se corre a mano, sin esperar al schedule: corre su comando de verificación. {$programa} Si ya se había verificado, el disco `local` no se conservó entre despliegues: sin él no se nota una cola borrada."),
                 CarbonImmutable::parse($cabeza['at'])->lt(now()->subHours(self::STALE_AFTER_HOURS)) => Finding::failure("La cadena «{$tabla}» se verificó por última vez hace más de ".self::STALE_AFTER_HOURS." horas, el {$cabeza['at']}. {$programa}"),
                 default => Finding::ok("La cadena «{$tabla}» se verificó el {$cabeza['at']}."),
             };

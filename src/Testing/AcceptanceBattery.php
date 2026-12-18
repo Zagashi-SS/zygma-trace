@@ -68,6 +68,10 @@ use Throwable;
  *   ella con la cuenta que migra, declarada en `ownerConnection()`. En
  *   Postgres puede ser la de la app si es la misma cuenta; en MySQL tiene que
  *   ser otra.
+ * - Si la suite entra con la cuenta que migra, que es como `RefreshDatabase`
+ *   corre en las demás clases de un sistema con dos cuentas, una conexión con
+ *   la de la app, declarada en `appConnection()`: la batería la abre y escribe
+ *   por ella. Ahí `ownerConnection()` puede faltar: es la de la suite.
  * - `config/audit.php` como lo pide la guía, con `console` en `true`: PHPUnit
  *   corre en consola.
  *
@@ -90,6 +94,9 @@ trait AcceptanceBattery
 
     private ?string $batteryTimezone = null;
 
+    /** La conexión con la que entró la suite, antes de que la batería abriera la de la app. */
+    private ?string $batterySuite = null;
+
     /** Una instancia válida y sin guardar del modelo auditado: con `Auditable` y `SavesWithItsAudit` o `SoftDeletesWithItsAudit`. */
     abstract protected function auditedModel(): Model;
 
@@ -108,8 +115,19 @@ trait AcceptanceBattery
      */
     abstract protected function batteryDatabase(): string;
 
-    /** La conexión con la cuenta que migra. Sin declararla, la de la app. */
+    /** La conexión con la cuenta que migra. Sin declararla, la de la suite. */
     protected function ownerConnection(): ?string
+    {
+        return null;
+    }
+
+    /**
+     * La conexión con la cuenta de la app. Sin declararla, la de la suite. Un
+     * sistema con dos cuentas cuya suite entra con la que migra, para que
+     * `RefreshDatabase` corra en sus otras clases, la declara aquí: mientras
+     * corre, la batería la deja como conexión principal.
+     */
+    protected function appConnection(): ?string
     {
         return null;
     }
@@ -126,8 +144,11 @@ trait AcceptanceBattery
         if (! app()->runningUnitTests()) {
             $this->fail('La batería vacía audits y activity_log: solo corre con APP_ENV=testing, contra una base de pruebas.');
         }
-        foreach ([new Audit, new Activity] as $cadena) {
-            if ($cadena->getConnection()->transactionLevel() > 0) {
+        $this->batterySuite ??= DB::getDefaultConnection();
+        DB::setDefaultConnection($this->appConnection() ?? $this->batterySuite);
+        // En la de la suite abre `RefreshDatabase` su transacción, y con la dueña se vacían las cadenas.
+        foreach ([$this->batterySuite, $this->ownerConnection() ?? $this->batterySuite, (new Audit)->getConnectionName(), (new Activity)->getConnectionName()] as $conexion) {
+            if (DB::connection($conexion)->transactionLevel() > 0) {
                 $this->fail('La batería no corre dentro de una transacción: quita RefreshDatabase y DatabaseTransactions de esta clase.');
             }
         }
@@ -488,11 +509,12 @@ trait AcceptanceBattery
      * La conexión de la cuenta que migra. Es la que quita la protección y
      * vacía las cadenas, así que tiene que entrar a la base donde viven las
      * dos, en el mismo servidor. La regla vigente en MySQL: esa cuenta y la
-     * de la app son dos, también en local.
+     * de la app son dos, también en local. Se comprueba en cada uso, no solo
+     * al abrir.
      */
     private function batteryOwner(): Connection
     {
-        $duena = DB::connection($this->ownerConnection());
+        $duena = DB::connection($this->ownerConnection() ?? $this->batterySuite);
         $donde = fn (Connection $conexion): array => [$conexion->getConfig('host'), $conexion->getConfig('port'), $conexion->getConfig('unix_socket'), $conexion->getDatabaseName()];
 
         foreach ([new Audit, new Activity] as $cadena) {
@@ -502,7 +524,7 @@ trait AcceptanceBattery
                 $this->fail("La conexión de ownerConnection() no entra a la base donde vive {$cadena->getTable()}: la batería pide las dos cadenas en una misma base, y la cuenta que migra esa base.");
             }
             if ($app->getDriverName() === 'mysql' && $duena->getConfig('username') === $app->getConfig('username')) {
-                $this->fail('En MySQL la batería pide dos cuentas: declara en ownerConnection() una conexión con la cuenta que migra, distinta de la de la app.');
+                $this->fail('En MySQL la batería pide dos cuentas, la de la app y la que migra: si tu suite entra con la de la app, declara la otra en ownerConnection(); si entra con la que migra, declara la de la app en appConnection().');
             }
             $this->assertBatteryDatabase($app);
         }

@@ -233,8 +233,9 @@ ENV
 Las comillas simples hacen que cada valor llegue a Laravel tal cual: sin ellas,
 un `#` corta la contraseña y un espacio deja el `.env` sin poder leerse.
 
-Y `config/database.php` gana la conexión `migra`: la principal, con las
-credenciales de la cuenta que migra.
+Y `config/database.php` gana dos conexiones: `migra`, la principal con las
+credenciales de la cuenta que migra, y `app`, la de la app con nombre propio.
+En el entorno `testing` la principal entra con la cuenta que migra.
 
 ```bash
 sed -i '0,/^return \[/s//$database = [/' config/database.php
@@ -250,6 +251,18 @@ $database['connections']['migra'] = [
     'password' => env('DB_MIGRA_PASSWORD'),
 ];
 
+/*
+ * La cuenta de la app, con nombre propio. En las pruebas la conexión principal
+ * entra con la cuenta que migra, porque `RefreshDatabase` borra y crea tablas,
+ * y la batería de aceptación escribe por esta. Donde las pruebas corren sin
+ * las credenciales de la que migra, la principal no cambia.
+ */
+$database['connections']['app'] = $database['connections'][$database['default']];
+
+if (env('APP_ENV') === 'testing' && env('DB_MIGRA_USERNAME')) {
+    $database['connections'][$database['default']] = $database['connections']['migra'];
+}
+
 return $database;
 PHP
 ```
@@ -257,12 +270,57 @@ PHP
 Desde ahora las migraciones corren con `php artisan migrate --database=migra`.
 Si tu sistema guarda la config en caché, rehazla con `php artisan config:cache`.
 
+**Tus pruebas siguen entrando con la cuenta que migra.** Una clase de prueba
+con `RefreshDatabase` borra y vuelve a crear las tablas de la base de pruebas,
+y la cuenta de la app no puede: con ella, esas pruebas dejan de correr. Por eso
+en el entorno `testing`, que es el que fija `phpunit.xml`, la conexión principal
+lleva las credenciales de `migra`. Salen de las mismas variables del `.env`:
+ninguna contraseña va a `phpunit.xml`. La cuenta de la app queda en la conexión
+`app`, y por ella escribe la batería del paso 12. Fuera de las pruebas nada
+cambia: la app entra con su cuenta.
+
+El cambio solo ocurre donde las pruebas encuentran `DB_MIGRA_USERNAME`. Un
+`.env.testing` reemplaza al `.env`, y un servidor de integración suele armar el
+suyo: si ahí faltan las dos variables de la cuenta que migra, la conexión
+principal se queda con `DB_USERNAME`, como antes de este paso. Para tener las
+dos cuentas también ahí, pon las cuatro variables.
+
+Lo que eso pide de ti: que tu suite no pueda apuntar a la base del sistema.
+Entra con una cuenta que borra tablas, y una variable `DB_DATABASE` exportada
+le gana al `<env>` de `phpunit.xml`. El paso 12 dice cómo se fija.
+
 **Si las credenciales no viven en el `.env`, cámbialas donde viven.** En un
 contenedor suelen ser variables de entorno de verdad, y esas le ganan al `.env`:
 el bloque de arriba no cambiaría nada y la app seguiría entrando con la cuenta
-dueña. En DDEV son las de `web_environment`, en `.ddev/config.yaml`: pon ahí las
-cuatro y corre `ddev restart`. `php artisan db:show` dice con qué cuenta entra
-la app; tiene que ser la nueva.
+dueña. `php artisan db:show` dice con qué cuenta entra la app; tiene que ser la
+nueva.
+
+En DDEV son las de `web_environment`, y más de un archivo puede definirlas: DDEV
+aplica `.ddev/config.yaml` y después cada `.ddev/config.*.yaml`, o `.yml`, en
+orden alfabético, y de cada variable vale la última definición. El boilerplate en
+Postgres las trae en `config.yaml`. En MySQL las trae en `config.mysql.yaml`, y
+ahí lo que pongas en `config.yaml` no cambia nada. Este bloque deja las cuatro
+en el último archivo que define alguna, que es el que gana; en un sistema sin
+DDEV no hace nada.
+
+```bash
+if [ -d .ddev ]; then
+    : "${TRAZA_APP_USUARIO:?}" "${TRAZA_APP_CLAVE:?}" "${TRAZA_MIGRA_USUARIO:?}" "${TRAZA_MIGRA_CLAVE:?}" &&
+        archivo="$({ grep -lsE "^ *- *['\"]?DB_(MIGRA_)?(USERNAME|PASSWORD)=" .ddev/config.yaml $(find .ddev -maxdepth 1 -name 'config.*.y*ml' | LC_ALL=C sort) || true; } | tail -n 1)" &&
+        sangria="$(sed -n -E "0,/^( *- *)['\"]?DB_(MIGRA_)?(USERNAME|PASSWORD)=.*/s//\1/p" "${archivo:?ningún archivo de .ddev define DB_USERNAME ni DB_PASSWORD}")" &&
+        printf -- "${sangria}'%s'\n" "DB_USERNAME=${TRAZA_APP_USUARIO:?}" "DB_PASSWORD=${TRAZA_APP_CLAVE:?}" \
+            "DB_MIGRA_USERNAME=${TRAZA_MIGRA_USUARIO:?}" "DB_MIGRA_PASSWORD=${TRAZA_MIGRA_CLAVE:?}" |
+        sed 's/\$/$$/g' |
+        sed -i -E -e "/^ *- *['\"]?DB_(MIGRA_)?(USERNAME|PASSWORD)=/r /dev/stdin" -e "/^ *- *['\"]?DB_(MIGRA_)?(USERNAME|PASSWORD)=/d" "$archivo" &&
+        echo "Las cuatro quedaron en $archivo. Falta ddev restart."
+fi
+```
+
+Después corre `ddev restart`, desde fuera del contenedor: hasta entonces la app
+sigue con las variables de antes. Un `$` de una contraseña queda doble en ese
+archivo: así lo pide DDEV, y al contenedor llega uno solo. Si el bloque dice que
+ningún archivo de `.ddev` define `DB_USERNAME` ni `DB_PASSWORD`, no cambió nada:
+en tu DDEV las credenciales no son de `web_environment`.
 
 **Lo que necesita más permisos que la app usa la conexión `migra`.** Un volcado
 de la base es el caso común: con la cuenta de la app, `mysqldump` no puede tomar
@@ -310,8 +368,46 @@ sistema, es lo que recibe `trustProxies(at: …)` en `bootstrap/app.php`.
 
 Los hechos se escriben por la cola. Con el driver `sync` se escriben dentro de
 la petición, y si fallan la tumban. `QUEUE_CONNECTION` apunta a una conexión con
-worker (`database`, `redis`), y el worker está corriendo. El boilerplate ya
-viene con `database`.
+worker (`database`, `redis`). El boilerplate ya viene con `database`.
+
+El worker tiene que estar corriendo siempre, y no en una terminal que alguien
+dejó abierta: lo arranca y lo vuelve a levantar quien sostiene los procesos de
+tu sistema. En DDEV es un `web_extra_daemons`, que sube y baja con el proyecto.
+Este bloque lo declara. Si un `config*.yaml` o un `docker-compose.*.yaml` de
+`.ddev` ya declara un `queue:work`, un `queue:listen` o Horizon, en una línea
+sin comentar, o en un sistema sin DDEV, no hace nada.
+
+Y la cola por defecto la atiende un solo worker en todo el sistema, aunque
+corra en varios servidores, porque la cadena de hechos aguanta un solo worker.
+Con dos a la vez se bifurca, y `activity:verify` la da por rota sin que nadie la
+haya alterado (DTR-9). El paquete no deja elegir la cola de sus trabajos, así
+que los hechos van por la cola por defecto y el límite es de toda ella: el
+`php artisan queue:work --tries=3` de este bloque, y ningún otro `queue:work`,
+`queue:listen` ni Horizon que la atienda. Un worker que solo atiende otras colas no cuenta.
+
+```bash
+[ ! -d .ddev ] || grep -qsE '^[^#]*(queue:(work|listen)|artisan horizon)' .ddev/config.yaml $(find .ddev -maxdepth 1 -name 'config.*.y*ml' -o -name 'docker-compose.*.y*ml') || cat > .ddev/config.cola.yaml <<'YAML'
+web_extra_daemons:
+  - name: cola
+    command: "php artisan queue:work --tries=3"
+    directory: /var/www/html
+YAML
+```
+
+Después corre `ddev restart`, desde fuera del contenedor: DDEV arranca el worker
+al levantar el proyecto. Que quedó corriendo lo dice
+`ddev exec supervisorctl status`, con `webextradaemons:cola` en `RUNNING`.
+
+En un servidor sin DDEV lo sostiene Supervisor o systemd, con ese mismo
+`php artisan queue:work`: es la sección
+[Supervisor Configuration](https://laravel.com/docs/queues#supervisor-configuration)
+de la documentación de colas de Laravel. Su ejemplo levanta ocho procesos: aquí
+va `numprocs=1`.
+
+Un worker es un proceso largo: sigue con el código y la configuración que leyó
+al arrancar. Después de cambiar el `.env`, o de desplegar, se reinicia con
+`php artisan queue:restart`: termina el trabajo que tiene y quien lo sostiene
+lo levanta de nuevo.
 
 ## 10. Programar la verificación y mandar el ancla
 
@@ -341,6 +437,15 @@ pasada no sabe qué cabeza echar de menos.
 El doctor revisa lo que una prueba no ve y dice cómo arreglar cada cosa. Tiene
 que terminar en «Sin fallas.». En `production` cualquier falla da un código de
 salida distinto de cero; fuera de ahí las fallas salen como avisos.
+
+Aquí lo logra porque las cadenas siguen vacías, y una cadena vacía no guarda
+cabeza. En cuanto entra su primera fila, la cadena tiene filas y ninguna cabeza,
+y el doctor lo da por falla hasta que se verifique: en `production`, un
+despliegue que corra el doctor antes de la primera verificación programada se
+detiene. Esa primera verificación con filas se corre a mano, sin esperar al
+schedule: después de los primeros cambios auditados, `php artisan audits:verify`,
+y después de los primeros hechos, `php artisan activity:verify`. Desde ahí la
+mantiene el schedule.
 
 ### En Postgres
 
@@ -399,10 +504,10 @@ Si un modelo tuyo define `save()` o `delete()` y no llama al del trait, el cambi
 vuelve a quedar fuera de la transacción y nada lo avisa. La batería sí: «El
 borrado quedó sin su auditoría».
 
-Después, la prueba. Usa el `TestCase` de tu sistema y declara cuatro cosas: el
+Después, la prueba. Usa el `TestCase` de tu sistema y declara cinco cosas: el
 nombre de tu base de pruebas, una instancia válida y sin guardar del modelo, lo
-que cambia la edición, y la conexión de la cuenta que migra, que es la del
-paso 7.
+que cambia la edición, y las dos conexiones del paso 7: la de la cuenta que
+migra y la de la app.
 
 ```bash
 : "${TRAZA_BASE_DE_PRUEBAS:?}" && cat > tests/Feature/TrazabilidadTest.php <<PHP
@@ -438,12 +543,20 @@ class TrazabilidadTest extends TestCase
     {
         return 'migra';
     }
+
+    protected function appConnection(): ?string
+    {
+        return 'app';
+    }
 }
 PHP
 ```
 
 La clase no lleva `RefreshDatabase` ni `DatabaseTransactions`: dentro de una
-transacción la batería se niega a empezar.
+transacción la batería se niega a empezar. Tus demás clases sí pueden llevarlos.
+Tu suite entra con la cuenta que migra, y la batería abre la conexión `app` y
+la deja como principal mientras corre: el modelo, el acceso y las dos cadenas
+se escriben con la cuenta de la app, que es lo que se quiere probar.
 
 **`batteryDatabase()` lleva el nombre escrito, no leído de la configuración.**
 La prueba se queda en tu sistema y va a correr cada vez que corra tu suite,
@@ -457,8 +570,27 @@ una sola fila. Un método que devolviera `config('database.connections.…')` o
 `env('DB_DATABASE')` diría siempre que sí: no lo escribas así.
 
 La base de pruebas queda como la del sistema: migrada por la cuenta que migra,
-y con la app entrando con su cuenta y sus permisos. Se migra como en el paso 6,
-con la cuenta dueña y antes de que la app tenga permisos ahí:
+y con la cuenta de la app con sus permisos, que es con la que entra la batería.
+
+Primero, lo del paso 4, ahora en esa base. Si tu suite ya corrió alguna vez,
+trae la `audits` que tu sistema tenía antes, sin `hash`, y la migración del
+paquete no toca una tabla que ya existe: la batería correría contra la vieja.
+El bloque quita la tabla y la anotación de su migración. Con una `audits` que
+ya es la del paquete, o sin ninguna, no cambia nada.
+
+```bash
+[ "${TRAZA_BASE_DE_PRUEBAS:?}" != "${DB_DATABASE:?}" ] &&
+    DB_DATABASE="${TRAZA_BASE_DE_PRUEBAS:?}" DB_USERNAME="${TRAZA_MIGRA_USUARIO:?}" DB_PASSWORD="${TRAZA_MIGRA_CLAVE:?}" \
+        php artisan tinker --execute '
+            if (Illuminate\Support\Facades\Schema::hasTable("audits") && ! Illuminate\Support\Facades\Schema::hasColumn("audits", "hash")) {
+                Illuminate\Support\Facades\Schema::drop("audits");
+                Illuminate\Support\Facades\DB::table("migrations")->where("migration", "like", "%_create_audits_table")->delete();
+            }
+        '
+```
+
+Después se migra como en el paso 6, con la cuenta dueña y antes de que la app
+tenga permisos ahí:
 
 ```bash
 [ "${TRAZA_BASE_DE_PRUEBAS:?}" != "${DB_DATABASE:?}" ] &&
@@ -466,12 +598,9 @@ con la cuenta dueña y antes de que la app tenga permisos ahí:
         php artisan migrate
 ```
 
-Ese `[ … ] &&` va también delante de los permisos: si `TRAZA_BASE_DE_PRUEBAS`
-es la base del sistema, ninguno de los tres comandos hace nada, y el último
-bloque del paso lo dice.
-
-Si esa base ya traía la tabla `audits` de antes del paso 4, bórrala primero: la
-migración del paquete no toca una tabla que ya existe.
+Ese `[ … ] &&` va delante de estos dos bloques y también del de los permisos:
+si `TRAZA_BASE_DE_PRUEBAS` es la base del sistema, ninguno hace nada, y el
+último bloque del paso lo dice.
 
 ### En Postgres
 
@@ -485,13 +614,28 @@ existe.
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${TRAZA_APP_USUARIO:?};
 REVOKE UPDATE, DELETE ON audits, activity_log FROM ${TRAZA_APP_USUARIO:?};
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${TRAZA_APP_USUARIO:?};
+ALTER DEFAULT PRIVILEGES FOR ROLE ${TRAZA_MIGRA_USUARIO:?} IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${TRAZA_APP_USUARIO:?};
+ALTER DEFAULT PRIVILEGES FOR ROLE ${TRAZA_MIGRA_USUARIO:?} IN SCHEMA public
+    GRANT USAGE, SELECT ON SEQUENCES TO ${TRAZA_APP_USUARIO:?};
 SQL
 ```
+
+Los permisos por defecto son por base, y aquí hacen falta: `RefreshDatabase`
+borra y vuelve a crear las tablas, y Postgres se lleva los permisos de una
+tabla con ella. Sin ellos la batería deja de leer la base de pruebas en cuanto
+otra clase de tu suite la rehace. El `REVOKE` no vuelve solo: en una base
+rehecha la app recibe `UPDATE` y `DELETE` también sobre `audits` y
+`activity_log`, y ahí la frena el disparador, que es lo que la batería
+comprueba. En la base del sistema, que nadie rehace, la frenan los dos.
 
 ### En MySQL
 
 Los permisos del paso 7, tabla por tabla, ahora en la base de pruebas. En MySQL
-la batería pide las dos cuentas también aquí: con una sola no empieza.
+la batería pide las dos cuentas también aquí: con una sola no empieza. MySQL
+conserva los permisos de una tabla que se borra: cuando `RefreshDatabase` la
+vuelve a crear con el mismo nombre, la app la sigue leyendo, y sobre `audits` y
+`activity_log` sigue sin poder editar ni borrar.
 
 ```bash
 [ "${TRAZA_BASE_DE_PRUEBAS:?}" != "${DB_DATABASE:?}" ] &&
@@ -509,8 +653,9 @@ done | "${en_pruebas[@]}"
 
 ### En los dos motores
 
-Repite el bloque de permisos de tu motor cada vez que la base de pruebas se
-vuelva a migrar. Y corre la batería:
+En MySQL, repite el bloque de permisos cuando una migración cree una tabla
+nueva: la app no la lee hasta entonces. En Postgres no hace falta. Y corre la
+batería:
 
 ```bash
 if [ "${TRAZA_BASE_DE_PRUEBAS:?}" = "${DB_DATABASE:?}" ]; then
@@ -526,9 +671,30 @@ fije ninguna. Si fija otra con `<server>`, gana la suya y la batería se niega.
 Con un modelo sin papelera se saltan el borrado definitivo y la restauración, y con uno
 sin atributo secreto, la prueba del secreto.
 
+## 13. Tu suite de pruebas, entera
+
+Con las dos cuentas tu suite sigue corriendo con un solo comando, y la batería
+va dentro. Las clases con `RefreshDatabase` borran y vuelven a crear las tablas
+de la base de pruebas con la cuenta que migra, y la prueba del paso 12 escribe
+con la de la app.
+
+```bash
+if [ "${TRAZA_BASE_DE_PRUEBAS:?}" = "${DB_DATABASE:?}" ]; then
+    echo 'TRAZA_BASE_DE_PRUEBAS es la base del sistema: tu suite borraría sus tablas.' >&2
+else
+    DB_DATABASE="${TRAZA_BASE_DE_PRUEBAS:?}" php artisan test
+fi
+```
+
+Tiene que pasar entera, con `Tests\Feature\TrazabilidadTest` entre sus clases.
+`DB_DATABASE` va por delante por lo mismo que en el paso 12. Con la base de
+pruebas fijada en tu `phpunit.xml` con `<server>`, desde aquí es
+`php artisan test` y nada más.
+
 ## Después de instalar
 
-Lo que sigue no lo hace un comando: se escribe en el código de tu sistema.
+Lo que sigue no lo hace un paso de la guía: se escribe en el código de tu
+sistema, o espera una decisión tuya.
 
 - **Los demás modelos auditados.** El paso 12 deja uno. Cada modelo que owen-it
   audita usa `Models\Concerns\SavesWithItsAudit`, o `SoftDeletesWithItsAudit`
@@ -543,8 +709,15 @@ Lo que sigue no lo hace un comando: se escribe en el código de tu sistema.
   permisos de una tabla encadenada, como dice el paso 7 para cada motor.
 - **Encender el registro de actividad.** La auditoría de los modelos corre desde
   el paso 6. Los accesos y los hechos nacen apagados, porque guardan IP y
-  ubicación: se encienden con `ACTIVITY_LOG_ENABLED=true` cuando el aviso de
-  privacidad del sistema declara lo que registran.
+  ubicación: se encienden cuando el aviso de privacidad del sistema declara lo
+  que registran. Es una línea en el `.env`, `ACTIVITY_LOG_ENABLED=true`. Si tu
+  sistema guarda la config en caché, rehazla con `php artisan config:cache`:
+  sin eso la línea no llega a nadie. Y después reinicia el worker del paso 9
+  con `php artisan queue:restart`: ya leyó la configuración, y hasta entonces
+  lo que pase en un job sigue sin anotarse. Mientras esté apagado, el doctor del paso 11 lo dice con un aviso,
+  que no cuenta como falla. Con los primeros hechos, la cadena de la actividad
+  tiene filas y ninguna cabeza: corre a mano `php artisan activity:verify`, como
+  dice el paso 11, o el doctor da falla hasta la verificación programada.
 
 ## Si `audits` ya tiene filas
 
@@ -557,6 +730,12 @@ decisión es tuya.
 
 ## Límites conocidos
 
+- **La cadena de hechos aguanta un solo worker de la cola.** Con dos a la vez,
+  el id de un hecho puede quedar antes que el del hecho al que encadena, y
+  `activity:verify` reporta rota una cadena que nadie alteró. Por eso el paso 9
+  deja uno solo sobre toda la cola. El doctor no lo ve: Laravel no lleva cuenta
+  de los workers que corren, y pueden estar en otro servidor. Lo quita DTR-9, que
+  decide también qué hacer con una cadena que ya se bifurcó.
 - **En MySQL, lo que rechaza el permiso no queda anotado.** Un `UPDATE` o un
   `DELETE` de la app sobre el registro falla, pero no deja rastro del intento.
   El doctor lo dice como límite.
@@ -580,10 +759,13 @@ decisión es tuya.
   llevan tu suite a otro servidor igual que `DB_DATABASE` a otra base. Y si en
   el paso 12 nombras como base de pruebas la del sistema, la prueba queda
   declarando esa: no lo hagas (DTR-38).
-- **Con dos cuentas, las pruebas de tu sistema que usan `RefreshDatabase` dejan
-  de correr**: borran y crean las tablas de la base de pruebas, y la cuenta de
-  la app no puede. Corren con la cuenta que migra, y la batería aparte, con la
-  de la app (DTR-35).
+- **Tu suite de pruebas entra con la cuenta que migra**, para que
+  `RefreshDatabase` pueda rehacer la base de pruebas. Apuntada por error a la
+  base del sistema, la borra, como antes de separar las cuentas: fija la de
+  pruebas en `phpunit.xml` con `<server>`, como dice el paso 12.
+- **En Postgres, la base de pruebas que tu suite rehace no conserva el
+  `REVOKE`**: ahí la app vuelve a tener `UPDATE` y `DELETE` sobre `audits` y
+  `activity_log`, y la frena solo el disparador. La base del sistema no cambia.
 - El SQL del paquete no respeta el prefijo de tablas de la conexión (DTR-24).
 - `activity:verify` se detiene sin nombrar la fila si un hecho trae un tipo que
   ningún módulo registra, por ejemplo uno retirado (DTR-25).

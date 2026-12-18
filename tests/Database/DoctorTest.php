@@ -45,6 +45,7 @@ class DoctorTest extends DatabaseTestCase
         $this->app->detectEnvironment(fn (): string => 'production');
 
         config([
+            'activity.enabled' => true,
             'activity.chain.heads_to' => 'ancla@ejemplo.test',
             'audit.implementation' => Audit::class,
             'audit.resolvers.tags' => AuditTagsResolver::class,
@@ -84,6 +85,22 @@ class DoctorTest extends DatabaseTestCase
             ->expectsOutputToContain('Sin fallas.')
             ->doesntExpectOutputToContain('FALLA')
             ->doesntExpectOutputToContain('AVISO')
+            ->assertExitCode(0);
+    }
+
+    public function test_el_registro_apagado_es_un_aviso_que_dice_como_encenderlo_y_que_reiniciar(): void
+    {
+        // Apagado es como nace: la instalación está bien, pero no anota ningún acceso.
+        config(['activity.enabled' => false]);
+
+        $this->doctor()
+            ->expectsOutputToContain('AVISO')
+            ->expectsOutputToContain('El registro de actividad está apagado')
+            ->expectsOutputToContain('ACTIVITY_LOG_ENABLED=true')
+            ->expectsOutputToContain('php artisan config:cache')
+            ->expectsOutputToContain('php artisan queue:restart')
+            ->expectsOutputToContain('Sin fallas.')
+            ->doesntExpectOutputToContain('FALLA')
             ->assertExitCode(0);
     }
 
@@ -128,12 +145,14 @@ class DoctorTest extends DatabaseTestCase
         $this->doctor()->expectsOutputToContain('El disparador audits_no_update de «audits» está apagado')->assertExitCode(1);
     }
 
-    public function test_una_cadena_con_filas_que_nunca_se_verifico_es_una_falla(): void
+    public function test_una_cadena_con_filas_que_nunca_se_verifico_es_una_falla_que_pide_verificarla_a_mano(): void
     {
+        // Es el hueco entre la primera fila y la primera verificación: sigue siendo falla (DTR-42).
         $this->registro();
 
         $this->doctor()
             ->expectsOutputToContain('La cadena «audits» nunca se ha verificado')
+            ->expectsOutputToContain('La primera verificación con filas se corre a mano, sin esperar al schedule')
             ->expectsOutputToContain('La cadena «activity_log» está vacía')
             ->assertExitCode(1);
     }

@@ -33,7 +33,9 @@ class BateriaDeAceptacionTest extends AnfitrionTestCase
 {
     use AcceptanceBattery;
 
-    private ?string $duena = 'duena';
+    protected ?string $duena = 'duena';
+
+    protected ?string $deLaApp = null;
 
     /** @var class-string<Model> */
     private string $modelo = Cliente::class;
@@ -74,6 +76,11 @@ class BateriaDeAceptacionTest extends AnfitrionTestCase
     protected function ownerConnection(): ?string
     {
         return $this->duena;
+    }
+
+    protected function appConnection(): ?string
+    {
+        return $this->deLaApp;
     }
 
     protected function accessUser(string $password): Authenticatable
@@ -238,6 +245,23 @@ class BateriaDeAceptacionTest extends AnfitrionTestCase
 
         $this->assertInstanceOf(AssertionFailedError::class, $error);
         $this->assertStringContainsString('no corre dentro de una transacción', $error->getMessage());
+    }
+
+    /** Lo que la cuenta dueña borra dentro de una transacción ajena se puede revertir: las cadenas no quedarían vacías. */
+    public function test_no_corre_con_una_transaccion_en_la_conexion_duena(): void
+    {
+        $this->registro();
+        DB::connection('duena')->beginTransaction();
+
+        try {
+            $error = $this->error(fn () => $this->openAcceptanceBattery());
+        } finally {
+            DB::connection('duena')->rollBack();
+        }
+
+        $this->assertInstanceOf(AssertionFailedError::class, $error);
+        $this->assertStringContainsString('no corre dentro de una transacción', $error->getMessage());
+        $this->assertSame(1, Audit::query()->count(), 'Vació la cadena antes de negarse.');
     }
 
     /** La cuenta dueña quita la protección y vacía las cadenas: si su conexión entra a otra base, no debe ni empezar. */
