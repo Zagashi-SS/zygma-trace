@@ -2,7 +2,8 @@
 
 Una sola guía para Postgres y MySQL. Lo que es de un solo motor va dentro de su
 paso, bajo un apartado «En Postgres» o «En MySQL»: haz el de tu motor y salta el
-otro.
+otro. En MariaDB haz los de MySQL, con lo que cambia según
+[En MariaDB](#en-mariadb), antes del paso 1.
 
 Esta guía se ejecuta. Antes de cada versión, cada bloque `bash` corre tal cual
 y en este orden sobre un sistema recién creado, en los dos motores, y cada paso
@@ -11,9 +12,9 @@ Ese sistema es un boilerplate de Laravel con sus módulos en `app/Modules`: dond
 la guía dice «el boilerplate», o nombra una ruta como
 `app/Modules/Access/Models/User.php`, en tu sistema va lo que haga sus veces.
 
-**Requisitos:** PHP 8.5 y Laravel 13, sobre Postgres 16 o posterior, o MySQL
-8.4. `owen-it/laravel-auditing` 14, que Composer trae con el paquete. Un worker
-de cola y el cron de `schedule:run`.
+**Requisitos:** PHP 8.5 y Laravel 13, sobre Postgres 16 o posterior, MySQL 8.4
+o MariaDB 10.11. `owen-it/laravel-auditing` 14, que Composer trae con el
+paquete. Un worker de cola y el cron de `schedule:run`.
 
 **Para qué sistema es.** Para uno nuevo, sin auditoría que conservar. Si tu
 tabla `audits` ya tiene filas que importan, lee antes
@@ -35,6 +36,86 @@ suya se detiene sin hacer nada: por eso cada una aparece como `${VARIABLE:?}`.
 | `TRAZA_PROXIES`                            | Las direcciones de tus proxies o balanceadores, separadas por coma                                                                                                                                      |
 | `DB_HOST`, `DB_PORT`, `DB_DATABASE`        | Los mismos de tu `.env`                                                                                                                                                                                 |
 | `TRAZA_BASE_DE_PRUEBAS`                    | La base contra la que corre tu suite de pruebas: la que fija tu `phpunit.xml` o tu `.env.testing`. Ya existe y **no es la del sistema**: la batería del paso 12 borra de ella `audits` y `activity_log` |
+
+## En MariaDB
+
+En MariaDB 10.11 haz los apartados «En MySQL» de cada paso, salvo lo que dice
+esta sección. Es la misma pieza del paquete y las mismas migraciones, con el
+driver `mysql` de Laravel, que es el que trae un sistema que nació en MySQL, o
+con el driver `mariadb`: las tablas salen iguales con los dos. Esta guía no se
+ejecuta sobre MariaDB antes de cada versión, porque el sistema de prueba no la
+trae. Lo que dice esta sección está medido con las pruebas del paquete contra
+un servidor 10.11, y aparte contra uno configurado como uno de producción: el
+binlog apagado, `utf8mb4_general_ci` y la zona fija en `+00:00`.
+
+El cliente se llama `mariadb` y el de los respaldos, `mariadb-dump`. En la
+imagen oficial `mariadb:10.11.14`, `mysql` y `mysqldump` son enlaces a ellos
+(medido), así que los bloques de los pasos 7 y 12 corren tal cual donde el
+cliente de la 10.11 los trae. Si en tu servidor no están, cambia `mysql` por
+`mariadb` en esos bloques.
+
+**El binlog, en el paso 6.** MariaDB lo trae apagado, y así la cuenta que migra
+crea las tablas y sus disparadores sin `SUPER` y con
+`log_bin_trust_function_creators` en 0: el paso no pide nada. Con el binlog
+encendido el ajuste hace falta, como en MySQL, pero no corras ese bloque:
+MariaDB no tiene `SET PERSIST` y lo rechaza (error 1064). Quien administra el
+servidor, con `SUPER` o `BINLOG ADMIN`, pone
+`log_bin_trust_function_creators = 1` en la sección `[mariadbd]` de su archivo
+de opciones, que es lo que sobrevive a un reinicio, y para no reiniciar lo pone
+además con `SET GLOBAL log_bin_trust_function_creators = 1`, que se pierde en
+el siguiente arranque. La cuenta que migra no puede ponerlo (error 1227). Sin
+el ajuste, la migración se detiene con el mensaje del paquete antes de crear su
+primera tabla y no deja ninguna a medias.
+
+**No hay GTID al estilo de MySQL.** Con el binlog encendido, MariaDB pone su
+propio GTID a cada transacción, sin `enforce_gtid_consistency`, y los
+disparadores anotan igual cada intento que rechazan. Lo que esta guía dice de
+GTID no aplica, tampoco su límite, y el diagnóstico no habla de GTID.
+
+**Las cuentas, en el paso 7.** Los permisos van igual, tabla por tabla, con
+tres diferencias medidas:
+
+- Tomar la fila de candado con `FOR UPDATE` pide solo `SELECT` sobre
+  `activity_chain_locks`. El bloque le da también `UPDATE`, y no estorba: el
+  disparador de esa tabla impide cambiar la fila.
+- MariaDB tiene `PUBLIC`: lo que se le da vale para toda cuenta y no aparece
+  entre los permisos de ninguna. Un rol dado a `PUBLIC` vale igual, sin
+  `SET ROLE`. No le des nada sobre todo el servidor, sobre la base del sistema
+  ni sobre sus tablas, ni le des un rol: el diagnóstico lo da por falla, como
+  un rol de la cuenta. Lo que le des sobre otra base no cuenta.
+- Un rol por defecto se pone con `SET DEFAULT ROLE … FOR` la cuenta, no con
+  `TO`, y sigue puesto aunque se borre el rol. La cuenta de la app no lleva
+  roles: si tiene uno, quítaselo con `SET DEFAULT ROLE NONE FOR` y `REVOKE`.
+
+**El diagnóstico, en el paso 11.** Corre con `--owner=migra`, como en MySQL. Si
+la cuenta de la app ve los disparadores de sus tablas sin el permiso `TRIGGER`
+depende de la versión de MariaDB: medido, la 10.11.14 no se los muestra y la
+10.11.20 sí. La tabla de rechazos no la ve en ninguna, y el diagnóstico no se
+fía de esa vista: decide por el permiso.
+
+**`innodb_snapshot_isolation` apagado.** Así viene en la 10.11. Encendido, un
+alta dentro de una transacción de negocio falla con el error 1020 cada vez que
+otra sesión encadenó después de que esa transacción empezó a leer: con dos
+procesos de 500 altas cada uno, dentro de una transacción, se perdieron 499
+de las 1000; sueltas, pasaron todas. La cadena queda íntegra, pero la
+operación de negocio se revierte. El diagnóstico lo da por falla. Ni el
+servidor ni la conexión de la app lo deben encender.
+
+**Los respaldos.** `mariadb-dump --single-transaction --triggers --routines`
+con la cuenta que migra vuelca los disparadores. Restaurado con esa cuenta en
+una base nueva, la cadena verifica y acaba en la misma cabeza, y los
+disparadores siguen rechazando. Con la cuenta de la app no vuelca (error 1227:
+le falta `TRIGGER`). Los permisos de la app no viajan en el volcado: en una
+base restaurada se dan otra vez, como en el paso 7.
+
+**La colación y la zona horaria de la sesión no cambian el hash.** Medido con
+las tablas en `utf8mb4_general_ci` y en `utf8mb4_unicode_ci`, el servidor fijo
+en `+00:00`, la app en `America/Mexico_City` y filas escritas y verificadas con
+otras zonas de sesión. La zona de la app sí lo cambia: la fecha de cada
+registro de auditoría entra al hash con el desfase de `APP_TIMEZONE`. Con la
+primera fila escrita, esa zona ya no cambia, o lo guardado deja de verificar.
+
+**MariaDB con Galera no está medido.** Tómalo como no soportado.
 
 ## 1. Composer
 
@@ -58,6 +139,8 @@ lo clona con la llave, sin token.
 
 Laravel descubre el provider solo. Desde este paso existe `config('activity')`
 con los valores por defecto del paquete, y el registro nace apagado.
+`php artisan about --only=ZygmaTrace` lo confirma: dice la versión del paquete y
+si acepta el servidor de tu base.
 
 ## 2. Publicar la configuración
 
@@ -143,7 +226,8 @@ mysql --host="${DB_HOST:?}" --port="${DB_PORT:?}" --user="${TRAZA_ADMIN_USUARIO:
     --execute='SET PERSIST log_bin_trust_function_creators = 1'
 ```
 
-Con el binlog apagado no hace falta, y tampoco estorba.
+Con el binlog apagado no hace falta, y tampoco estorba. En MariaDB este bloque
+no sirve: lee [En MariaDB](#en-mariadb).
 
 ### En los dos motores
 
@@ -377,13 +461,28 @@ Este bloque lo declara. Si un `config*.yaml` o un `docker-compose.*.yaml` de
 `.ddev` ya declara un `queue:work`, un `queue:listen` o Horizon, en una línea
 sin comentar, o en un sistema sin DDEV, no hace nada.
 
-Y la cola por defecto la atiende un solo worker en todo el sistema, aunque
+Y la cola de los hechos la atiende un solo worker en todo el sistema, aunque
 corra en varios servidores, porque la cadena de hechos aguanta un solo worker.
 Con dos a la vez se bifurca, y `activity:verify` la da por rota sin que nadie la
-haya alterado (DTR-9). El paquete no deja elegir la cola de sus trabajos, así
-que los hechos van por la cola por defecto y el límite es de toda ella: el
-`php artisan queue:work --tries=3` de este bloque, y ningún otro `queue:work`,
-`queue:listen` ni Horizon que la atienda. Un worker que solo atiende otras colas no cuenta.
+haya alterado (DTR-9). Los hechos van por la cola por defecto, y el límite es de
+toda ella: el `php artisan queue:work --tries=3` de este bloque, y ningún otro
+`queue:work`, `queue:listen` ni Horizon que la atienda. Un worker que solo
+atiende otras colas no cuenta.
+
+Si tu sistema ya tiene varios workers sobre la cola por defecto, dale a los
+hechos una cola propia con `ACTIVITY_QUEUE` en el `.env`, por ejemplo
+`ACTIVITY_QUEUE=traza`. Desde ahí el límite es solo de esa cola: la atiende un
+worker propio, `php artisan queue:work --queue=traza --tries=3`, y ningún otro
+la nombra en su `--queue`. Los demás workers siguen como estaban. Un worker sin
+`--queue` atiende solo la cola por defecto: sin el propio, los hechos se quedan
+en la cola sin escribirse. El doctor del paso 11 dice por qué cola van. Si
+cambias `ACTIVITY_QUEUE` con el registro ya encendido, la cola anterior puede
+guardar hechos sin escribir. Detén los workers, cambia la variable y vacía la
+cola anterior de `RecordActivity` con un solo worker,
+`php artisan queue:work --stop-when-empty`, con su `--queue` si no era la por
+defecto. Después arranca el worker propio y los demás, y corre
+`php artisan queue:restart`. Con hechos en las dos colas a la vez, dos workers
+escriben la cadena y se bifurca.
 
 ```bash
 [ ! -d .ddev ] || grep -qsE '^[^#]*(queue:(work|listen)|artisan horizon)' .ddev/config.yaml $(find .ddev -maxdepth 1 -name 'config.*.y*ml' -o -name 'docker-compose.*.y*ml') || cat > .ddev/config.cola.yaml <<'YAML'
@@ -455,8 +554,10 @@ php artisan activity:doctor
 
 ### En MySQL
 
-La cuenta de la app no puede ver los disparadores de sus tablas. `--owner` le
-dice al doctor con qué conexión leerlos:
+La cuenta de la app no puede ver la tabla de rechazos, y en MySQL tampoco los
+disparadores de sus tablas: verlos pide el permiso `TRIGGER`, que no tiene. En
+MariaDB los ve o no según la versión, y el doctor decide por el permiso.
+`--owner` le dice con qué conexión leerlos:
 
 ```bash
 php artisan activity:doctor --owner=migra
@@ -706,7 +807,10 @@ sistema, o espera una decisión tuya.
 - **Lo propio de cada módulo.** Desde su provider, cada módulo registra sus
   tipos de hecho con `ActivityCatalog::kinds()` y, si tiene una cadena propia,
   su modelo con `ChainRegistry::register()`. La tabla de esa cadena recibe los
-  permisos de una tabla encadenada, como dice el paso 7 para cada motor.
+  permisos de una tabla encadenada, como dice el paso 7 para cada motor. En
+  MySQL y en MariaDB va en InnoDB y sin llaves foráneas en cascada: lo que
+  borra o cambia una llave foránea no pasa por los disparadores, y el doctor lo
+  da por falla.
 - **Encender el registro de actividad.** La auditoría de los modelos corre desde
   el paso 6. Los accesos y los hechos nacen apagados, porque guardan IP y
   ubicación: se encienden cuando el aviso de privacidad del sistema declara lo
@@ -718,27 +822,188 @@ sistema, o espera una decisión tuya.
   que no cuenta como falla. Con los primeros hechos, la cadena de la actividad
   tiene filas y ninguna cabeza: corre a mano `php artisan activity:verify`, como
   dice el paso 11, o el doctor da falla hasta la verificación programada.
+- **La traza en la API.** El paquete pone `AssignTrace` al frente del grupo
+  `web`, y solo ahí. Una petición del grupo `api` no abre traza: sus hechos
+  salen sin `trace_id`, su auditoría sin el tag `traza:`, y los jobs que
+  despacha no llevan la de la petición. Si tu sistema tiene API, ponlo tú al
+  frente de ese grupo, en el `withMiddleware()` de `bootstrap/app.php`:
+  `$middleware->api(prepend: [\Zygma\Trace\Http\Middleware\AssignTrace::class]);`.
+  Para distinguir esas peticiones de las de la web, dales su canal en
+  `activity.channels`, en tu `config/activity.php`: por ejemplo
+  `'api/*' => 'app'`. Lo llevan la auditoría, en su tag `canal:`, y cada hecho,
+  en la clave `canal` de su contexto. Gana la primera ruta que coincide, así
+  que las más específicas van antes, y la que no coincide con ninguna es `web`.
+  Cada ruta se compara con `Request::is()`, sin la barra inicial, salvo la
+  raíz, que se escribe `'/'`: `api/*` no cubre `/api` a secas, que va aparte,
+  como `'api' => 'app'`. Y una acción de
+  Livewire entra por la ruta de actualización de Livewire, no por la de la
+  página donde está el componente: `livewire/update` en Livewire 3, y en
+  Livewire 4 una que empieza con `livewire-` y un sufijo que sale de la
+  `APP_KEY`. Un mapa que nombra la ruta de una página no alcanza a sus
+  acciones: salen con el canal que el mapa le dé a la ruta de Livewire, como
+  `'livewire-*/update' => 'panel'` en Livewire 4, o con `web`. Esa ruta es una
+  sola para todas las páginas: por ella no se distingue de cuál viene la
+  acción. Un hecho anotado desde
+  un job con la petición que lo provocó, en el argumento `peticion` de
+  `ActivityRecorder::record()`, lleva el canal de esa petición.
+- **Los accesos por tokens.** Los accesos se anotan a partir de los eventos
+  `Login`, `Failed` y `Logout` de Laravel. El acceso de la web los dispara, y
+  también uno que valida con `Auth::attempt()`. Un acceso que entrega un token
+  y valida la contraseña con `Hash::check()`, como el ejemplo de Sanctum, no
+  dispara ninguno, y Sanctum tampoco al validar el token en cada petición: sin
+  más, esos accesos no quedan anotados. Los dispara tu controlador:
+  `event(new \Illuminate\Auth\Events\Login('sanctum', $usuario, false))` al
+  entregar el token; `Failed('sanctum', $usuario, ['email' => $correo])`, con
+  `$usuario` en `null` si el correo no existe, cuando no validan; y
+  `Logout('sanctum', $usuario)` al revocarlo. Del intento fallido el paquete
+  lee solo `credentials['email']` y guarda su hash y su dominio: pásale el
+  correo, no la contraseña. Si tu acceso ya valida con `Auth::attempt()`, no
+  repitas `Login` ni `Failed`, o cada acceso quedaría dos veces; `Logout` sí,
+  al revocar el token. Sin sesión, esos hechos salen sin `session_hash`.
 
 ## Si `audits` ya tiene filas
 
-Es otro trabajo y esta guía no lo resuelve. El paso 4 borra la tabla: con filas
-que importan, no lo corras. Lo que esa migración tiene que dejar lo dice el
-doctor, columna por columna: `previous_hash` y `hash`, los tipos de las columnas
-que entran al hash, y los disparadores, que crea `Engine::protect()`. Las filas
-anteriores no tienen eslabón, así que la cadena empieza donde tú decidas, y esa
-decisión es tuya.
+El paso 4 borra la tabla: con filas que importan, no lo corras. La historia se
+conserva con dos migraciones que el paquete trae y tú copias a las tuyas, y la
+del paquete en medio, que crea la `audits` nueva.
+
+**Con la app en mantenimiento y sin la config en caché, del paso 3 al 7.**
+Antes del paso 3 corre `php artisan down` y, si tu sistema guarda la config en
+caché, `php artisan config:clear`. Con la caché, `migrate` no lee tu
+`config/audit.php` ni el `.env`: la llave del paso 5 no le llega, y la copia se
+detiene con «Falta AUDIT_CHAIN_KEY» con la tabla vieja ya renombrada. Al cerrar
+el paso 7, cuando la cuenta de la app ya tenga sus permisos, rehaz la caché con
+`php artisan config:cache` si la usas, reinicia los workers con
+`php artisan queue:restart`, que siguen con la configuración y la cuenta de
+antes, y solo entonces corre `php artisan up`.
+
+Desde el paso 3 owen-it escribe con el modelo del paquete, y hasta que la
+migración termina no hay dónde: un alta auditada que llegue en medio falla con
+el error 1146, porque todavía no existe `activity_chain_locks` o porque
+`audits` ya cambió de nombre, o entra con `id` 1 en la `audits` nueva, antes
+que la historia, y la copia se niega a empezar. En mantenimiento la app no
+atiende peticiones, y los workers y el schedule esperan; lo que corras tú con
+`php artisan`, como `migrate`, sí corre.
+
+**La copia retiene el candado de la cadena.** Va en una sola transacción, y
+cada fila que guarda toma la fila de candado de `audits` hasta que la copia
+confirma. Un alta de otra sesión espera: en MySQL y en MariaDB, pasado
+`innodb_lock_wait_timeout`, muere con el error 1205; en Postgres espera hasta
+que la copia termine. Es otra razón para el mantenimiento.
+
+Las dos están en `database/recetas/audits-con-filas` del paquete, y no corren
+solas. Cópialas con
+`cp vendor/zygma/trace/database/recetas/audits-con-filas/*.php database/migrations/`
+y revisa su fecha con lo que sigue:
+
+1. **La tabla vieja se guarda con otro nombre**, `audits_historicos`, en
+   `2026_12_13_000000_guardar_la_audits_vieja.php`. Su fecha va antes de
+   `2026_12_14_000001`, la de la migración del paquete que crea `audits`, y
+   después de la de la migración que creó tu tabla. Renombra solo si `audits`
+   existe sin la columna `hash`: así no hace nada en una base donde ya corrió,
+   ni en una nueva. En Postgres los índices no cambian de nombre con su tabla,
+   y el paquete crea los suyos con los mismos que owen-it: la migración los
+   renombra también, o la del paquete se detiene con «already exists». Si tu
+   tabla tiene otros índices con nombre, súmalos a los suyos. En MySQL y en
+   MariaDB el nombre de un índice es de su tabla, y no hace falta.
+
+   **Si tu migración de `audits` es posterior a `2026_12_14_000001`**, como en
+   un sistema que nació después del paquete, la que renombra va igual antes de
+   esa fecha, y el archivo de la que creó tu tabla se va, como en el paso 4: la
+   tabla y su fila en `migrations` se quedan. Con ese archivo, en una base
+   nueva, como la de tus pruebas, tu migración crearía una `audits` que ya creó
+   el paquete, y se detendría. En la base del sistema no cambia nada: Laravel
+   corre las migraciones pendientes en el orden de su nombre, aunque ya haya
+   corrido otras con fecha posterior.
+2. **El paquete crea la suya**, con la cadena y su protección, al correr las
+   migraciones.
+3. **La historia se copia**, en
+   `2026_12_14_000003_copiar_la_historia_de_audits.php`, con fecha posterior a
+   `2026_12_14_000002`. Exige la `audits` nueva vacía y, en una sola
+   transacción, recorre la vieja en orden de `id`, guarda cada fila con
+   `(new \Zygma\Trace\Models\Audit)->setRawAttributes((array) $fila)->save()`,
+   con cada columna de owen-it tal cual: `id`, `user_type`, `user_id`,
+   `event`, `auditable_type`, `auditable_id`, `old_values`, `new_values`,
+   `url`, `ip_address`, `user_agent`, `tags`, `created_at` y `updated_at`, y
+   antes de confirmar comprueba la copia. Sin `audits_historicos` no hace
+   nada.
+
+Las dos no hacen nada en un motor donde el paquete no corre, como el SQLite de
+una suite de pruebas: ahí el paquete no crea su `audits`, y la de owen-it se
+queda como está. Lo que eso pide de tu suite lo dice
+[Límites conocidos](#límites-conocidos).
+
+Por qué así:
+
+- **Por la conexión del modelo `Audit`.** Es la de
+  `audit.drivers.database.connection`, o la principal si tu `config/audit.php`
+  no nombra ninguna, y por ella escribe cada `save()`. La transacción, la
+  comprobación y `verifyChain()` van por la misma: si la transacción se
+  abriera en la conexión de la migración y el modelo escribiera por otra, la
+  copia quedaría fuera de ella. Con
+  `php artisan migrate --database=migra`, Laravel deja `migra` como principal
+  mientras corre cada migración: sin conexión en `config/audit.php`, la copia
+  escribe con la cuenta que migra.
+- **`setRawAttributes()` y no `create()`.** El cast `json` de owen-it volvería
+  a codificar `old_values` y `new_values`, que ya son texto JSON, y el registro
+  copiado diría otra cosa. Va con su segundo argumento como viene, en `false`:
+  así las fechas cuentan como cambiadas y Laravel no las pisa al guardar.
+- **La cadena respeta lo que trae la fila.** `ChainsItsHash` solo pone la hora
+  si faltan `created_at` o `updated_at`, y encadena cada fila a la de `id`
+  anterior: copiada en orden, la historia queda encadenada en su orden, con su
+  `id`, sus fechas y su usuario. Una fila vieja con una de sus fechas en NULL
+  sale con la hora de la copia, y la comprobación la rechaza: decide antes qué
+  fecha lleva. Las fechas pasan como texto, como las devuelve la conexión: no
+  cambies la zona horaria de la sesión antes de copiar. Con la sesión en
+  `+00:00` y la app en `America/Mexico_City`, la copia sale igual (medido).
+- **Sin `AUDIT_CHAIN_KEY` la copia no empieza.** La busca antes de abrir la
+  transacción, y su error dice qué hacer: con la config en caché de antes del
+  paso 5, la llave no llega aunque ya esté en el `.env`. La historia queda en
+  `audits_historicos`, intacta, y la `audits` nueva vacía: con la llave,
+  `php artisan migrate` corre solo la copia.
+- **En Postgres, la secuencia se mueve dentro de la misma migración.** Un `id`
+  escrito a mano no la mueve: sin el `setval`, el siguiente registro toma el
+  `id` 1, se ordena antes que la historia y `audits:verify` da la cadena por
+  rota. Va dentro de la transacción de la copia, que todavía tiene el candado
+  de la cadena: ningún alta toma un `id` antes de que se mueva. En MySQL y en
+  MariaDB el `AUTO_INCREMENT` avanza solo.
+- **Se comprueba antes de confirmar**, columna por columna y con NULL: en MySQL
+  y en MariaDB con `<=>`, y en Postgres con `IS DISTINCT FROM`, que dan por
+  distintos un NULL y un texto vacío. En MySQL y en MariaDB cada valor se
+  compara como bytes, para que la colación no dé por iguales `José` y `jose`;
+  en Postgres como texto, para comparar el `bigint` de owen-it con el
+  `varchar` del paquete. Si algo no cuadra, o si `Audit::verifyChain()` trae
+  una fila rota, la migración lanza y la copia se revierte entera.
+
+Después, la cadena tiene filas y ninguna cabeza: corre a mano
+`php artisan audits:verify`, como dice el paso 11. La tabla vieja queda como
+respaldo, sin protección y fuera de la cadena.
+
+**Para revertir**, con la app en mantenimiento, `php artisan migrate:rollback`
+con la cuenta que migra (desde el paso 7, con `--database=migra`) deshace las
+tres en orden. La copia borra de la `audits` nueva lo que copió: para hacerlo
+le quita la protección y se la repone, y por eso pide la cuenta dueña. La del
+paquete borra la tabla que creó. La primera devuelve `audits_historicos` a
+`audits`, con sus filas y, en Postgres, con sus índices, y solo si la `audits`
+del paquete ya no está. Con `--step=1` se revierte solo la copia, y la `audits`
+nueva queda vacía y protegida. La copia se niega a revertirse si la `audits`
+nueva ya tiene registros posteriores a la historia, porque se perderían: en
+cuanto la app audita algo nuevo, la receta ya no tiene vuelta atrás. Las
+pruebas del paquete lo revierten y lo vuelven a migrar en los tres motores.
 
 ## Límites conocidos
 
 - **La cadena de hechos aguanta un solo worker de la cola.** Con dos a la vez,
   el id de un hecho puede quedar antes que el del hecho al que encadena, y
   `activity:verify` reporta rota una cadena que nadie alteró. Por eso el paso 9
-  deja uno solo sobre toda la cola. El doctor no lo ve: Laravel no lleva cuenta
-  de los workers que corren, y pueden estar en otro servidor. Lo quita DTR-9, que
-  decide también qué hacer con una cadena que ya se bifurcó.
-- **En MySQL, lo que rechaza el permiso no queda anotado.** Un `UPDATE` o un
-  `DELETE` de la app sobre el registro falla, pero no deja rastro del intento.
-  El doctor lo dice como límite.
+  deja uno solo sobre la cola de los hechos: la por defecto, o la que nombre
+  `ACTIVITY_QUEUE`. El doctor dice cuál es, pero no ve cuántos la atienden:
+  Laravel no lleva cuenta de los workers que corren, y pueden estar en otro
+  servidor. Lo quita DTR-9, que decide también qué hacer con una cadena que ya
+  se bifurcó.
+- **En MySQL y en MariaDB, lo que rechaza el permiso no queda anotado.** Un
+  `UPDATE` o un `DELETE` de la app sobre el registro falla, pero no deja rastro
+  del intento. El doctor lo dice como límite.
 - **En MySQL, con GTID encendido el doctor falla en `production`**: los
   disparadores no pueden anotar lo que rechazan. Muchos MySQL administrados lo
   traen encendido.
@@ -750,7 +1015,14 @@ decisión es tuya.
 - **En MySQL, un respaldo hecho con la cuenta de la app no sirve**: no puede
   volcar, y sin los disparadores una restauración dejaría el registro sin
   protección. Corre con la conexión `migra`. Falta medirlo y que el diagnóstico
-  lo revise (DTR-31).
+  lo revise (DTR-31). En MariaDB está medido: `mariadb-dump` con la cuenta de
+  la app se detiene en el primer disparador (error 1227).
+- **MariaDB con Galera no está medido**, y se toma como no soportado.
+- **El paquete no corre en SQLite.** No carga ahí sus migraciones, y su modelo
+  `Audit` no puede encadenar: con el paquete, tu suite de pruebas corre en el
+  motor del sistema. Si corre en SQLite, apaga ahí la auditoría con
+  `AUDITING_ENABLED=false` en tu `phpunit.xml`, deja apagado el registro de
+  actividad y corre la batería del paso 12 contra el motor del sistema.
 - **Un bloque de cuentas del paso 7 que falla a la mitad no se puede repetir
   tal cual**: la cuenta de la app ya quedó creada, y la segunda vez el bloque se
   detiene ahí. Bórrala antes de repetirlo (DTR-33).
@@ -771,12 +1043,13 @@ decisión es tuya.
   ningún módulo registra, por ejemplo uno retirado (DTR-25).
 - El borrado de un modelo sin papelera no lleva el tag `borrado:definitivo`
   (DTR-26).
-- **En MySQL, el doctor no ve dos casos de permisos**: un `UPDATE` dado por
-  columna sobre el registro, que el disparador rechaza igual, y que a la cuenta
-  de la app le falte `UPDATE` sobre `activity_chain_locks`, sin el que ningún
-  alta entra (DTR-29).
-- **En MySQL, tres comportamientos están leídos en su documentación y no
-  medidos**: que una cuenta con `ALL` sobre la base conserva sus permisos sobre
-  el registro aunque se le quiten tabla por tabla; que quien espera el candado
-  de la cadena más que `innodb_lock_wait_timeout`, 50 s de fábrica, recibe un
-  error; y que el binlog viene encendido de fábrica (DTR-22).
+- **En MySQL y en MariaDB, el doctor no ve un `UPDATE` dado por columna**
+  sobre el registro, que el disparador rechaza igual (DTR-29). Que a la cuenta
+  de la app le falte `UPDATE` sobre `activity_chain_locks`, sin el que en MySQL
+  ningún alta entra, sí lo revisa.
+- **En MySQL, que el binlog viene encendido de fábrica está leído en su
+  documentación y no medido** (DTR-22). Está medido en las pruebas del
+  paquete que una cuenta con `ALL` sobre la base conserva sus permisos sobre el
+  registro aunque se le quiten tabla por tabla, y, en MySQL y en MariaDB, que
+  quien espera el candado de la cadena más que `innodb_lock_wait_timeout`, 50 s
+  de fábrica, recibe el error 1205 y su alta no entra.

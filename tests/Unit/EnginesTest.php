@@ -53,7 +53,19 @@ class EnginesTest extends TestCase
         $this->assertFalse(MySqlEngine::accepts('8.0.36'));
         $this->assertFalse(MySqlEngine::accepts('9.1.0'));
         $this->assertFalse(MySqlEngine::accepts('18.4.1'));
-        $this->assertFalse(MySqlEngine::accepts('10.11.6-MariaDB-1:10.11.6+maria~ubu2204'));
+        // Una 10.11 que no dice MariaDB no es MariaDB.
+        $this->assertFalse(MySqlEngine::accepts('10.11.6'));
+    }
+
+    public function test_mariadb_solo_se_acepta_en_la_10_11(): void
+    {
+        $this->assertTrue(MySqlEngine::accepts('10.11.6-MariaDB-1:10.11.6+maria~ubu2204'));
+        $this->assertTrue(MySqlEngine::accepts('10.11.14-MariaDB-log'));
+        $this->assertFalse(MySqlEngine::accepts('10.6.20-MariaDB'));
+        $this->assertFalse(MySqlEngine::accepts('11.4.4-MariaDB-ubu2404'));
+        $this->assertFalse(MySqlEngine::accepts('110.11.1-MariaDB'));
+        // Una 8.4 que dice MariaDB no es MySQL.
+        $this->assertFalse(MySqlEngine::accepts('8.4.5-MariaDB'));
     }
 
     public function test_postgres_se_acepta_desde_la_16(): void
@@ -69,6 +81,7 @@ class EnginesTest extends TestCase
         $casos = [
             [new PostgresEngine, ['server_version' => '15.8'], 'Postgres 15.8'],
             [new MySqlEngine, ['version' => '8.0.36'], '8.0.36'],
+            [new MySqlEngine, ['version' => '11.4.4-MariaDB'], 'MariaDB 10.11'],
         ];
 
         foreach ($casos as [$motor, $fila, $dice]) {

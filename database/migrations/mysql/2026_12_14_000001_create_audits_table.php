@@ -76,14 +76,17 @@ return new class extends Migration
             return;
         }
 
-        // Deshace lo que hizo `up()`. La protección se la puso aunque la tabla
-        // ya existiera, así que se la quita siempre. Borrarla, solo si la creó
-        // esta migración, que es la que lleva la marca.
-        app(Engine::class)->unprotect($esquema->getConnection(), $tabla);
+        // Deshace lo que hizo `up()`. La protección y la fila de candado se
+        // las puso aunque la tabla ya existiera, así que se las quita siempre.
+        // Borrarla, solo si la creó esta migración, que es la que lleva la marca.
+        $motor = app(Engine::class);
+        $motor->unprotect($esquema->getConnection(), $tabla);
 
         if (CreatedTables::has($esquema, $tabla)) {
             $esquema->drop($tabla);
         }
+
+        $motor->unregisterChain($esquema->getConnection(), $tabla);
     }
 
     private function conexion(): ?string

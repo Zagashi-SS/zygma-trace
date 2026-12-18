@@ -95,6 +95,19 @@ class DoctorTest extends TestCase
         ];
     }
 
+    /** El límite de un solo worker es de la cola de los hechos, no de toda la conexión. */
+    public function test_dice_por_que_cola_van_los_hechos_y_que_la_atiende_un_solo_worker(): void
+    {
+        $this->artisan('activity:doctor')
+            ->expectsOutputToContain('Los hechos se escriben por la cola «default» de la conexión «database», con el driver database')
+            ->expectsOutputToContain('uno solo en todo el sistema atiende esa cola');
+
+        config(['activity.queue' => 'traza']);
+
+        $this->artisan('activity:doctor')
+            ->expectsOutputToContain('Los hechos se escriben por la cola «traza» de la conexión «database», con el driver database');
+    }
+
     public function test_los_proxies_abiertos_desde_bootstrap_tambien_cuentan(): void
     {
         TrustProxies::at('*');

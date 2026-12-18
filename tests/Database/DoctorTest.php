@@ -9,11 +9,14 @@ use DateTimeInterface;
 use Zygma\Trace\Models\Audit;
 use Zygma\Trace\Support\AuditTagsResolver;
 use Illuminate\Database\Connection;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Testing\PendingCommand;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use Throwable;
 
 /**
  * `activity:doctor` contra un motor de verdad.
@@ -88,6 +91,31 @@ class DoctorTest extends DatabaseTestCase
             ->assertExitCode(0);
     }
 
+    /** `php artisan about` dice, con la cuenta de la app, el servidor y si el paquete lo acepta. */
+    public function test_about_dice_el_servidor_y_que_lo_acepta(): void
+    {
+        $version = (string) DB::scalar(self::enMySql() ? 'select version()' : 'show server_version');
+        $nombre = match (true) {
+            ! self::enMySql() => 'Postgres',
+            self::enMariaDb() => 'MariaDB',
+            default => 'MySQL',
+        };
+
+        $this->assertSame("{$nombre} {$version} · aceptado", $this->motorEnAbout());
+
+        // Sin servidor, `about` no se cae: lo dice.
+        config(['activity.connection' => 'otro_servidor']);
+        $this->assertSame('sin conexión', $this->motorEnAbout());
+    }
+
+    /** La línea del motor en la sección del paquete de `php artisan about`. */
+    private function motorEnAbout(): ?string
+    {
+        Artisan::call('about', ['--only' => 'ZygmaTrace', '--json' => true]);
+
+        return json_decode(Artisan::output(), true)['zygma_trace']['motor'] ?? null;
+    }
+
     public function test_el_registro_apagado_es_un_aviso_que_dice_como_encenderlo_y_que_reiniciar(): void
     {
         // Apagado es como nace: la instalación está bien, pero no anota ningún acceso.
@@ -129,11 +157,159 @@ class DoctorTest extends DatabaseTestCase
             ->assertExitCode(1);
     }
 
+    /** Los dos uuid de un hecho entran a su hash. */
+    #[DataProvider('uuidsDeUnHecho')]
+    public function test_falla_si_un_uuid_de_activity_log_cambio_de_tipo(string $columna, string $nula): void
+    {
+        $this->comoDueno(fn (Connection $dueno) => $dueno->unprepared(self::enMySql()
+            ? "ALTER TABLE activity_log MODIFY {$columna} varchar(36) {$nula}"
+            : "ALTER TABLE activity_log ALTER COLUMN {$columna} TYPE varchar(36)"));
+
+        $this->doctor()
+            ->expectsOutputToContain("La columna {$columna} de «activity_log» es de tipo varchar y el paquete la espera ".(self::enMySql() ? 'char' : 'uuid'))
+            ->assertExitCode(1);
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function uuidsDeUnHecho(): array
+    {
+        return ['id' => ['id', 'NOT NULL'], 'trace_id' => ['trace_id', 'NULL']];
+    }
+
+    /** Sin InnoDB no hay transacción ni candado de fila: el candado de la cadena no detiene a nadie y la auditoría no se revierte con su cambio. */
+    #[DataProvider('tablasTransaccionales')]
+    #[Group('solo-mysql')]
+    public function test_en_mysql_falla_si_una_tabla_de_la_cadena_no_es_innodb(string $tabla, string $antes): void
+    {
+        $this->soloEn('mysql');
+        $this->comoDueno(fn (Connection $dueno) => $dueno->unprepared("ALTER TABLE {$tabla} {$antes} ENGINE = MyISAM"));
+
+        $this->doctor()->expectsOutputToContain("«{$tabla}» es MyISAM y no InnoDB")->assertExitCode(1);
+    }
+
+    /** @return array<string, array{string, string}> la tabla, y lo que hay que quitarle antes: MyISAM no admite sus índices de más de 1000 bytes */
+    public static function tablasTransaccionales(): array
+    {
+        return [
+            'audits' => ['audits', 'DROP INDEX audits_auditable_type_auditable_id_index, DROP INDEX audits_user_id_user_type_index,'],
+            'activity_log' => ['activity_log', ''],
+            'activity_chain_locks' => ['activity_chain_locks', ''],
+        ];
+    }
+
     public function test_falla_si_a_una_tabla_le_falta_un_disparador(): void
     {
         $this->comoDueno(fn (Connection $dueno) => $dueno->unprepared('DROP TRIGGER audits_no_delete'.(self::enMySql() ? '' : ' ON audits')));
 
         $this->doctor()->expectsOutputToContain('A «audits» le falta el disparador audits_no_delete')->assertExitCode(1);
+    }
+
+    /** No basta el nombre: un disparador con el nombre del paquete puede correr en otro momento o no rechazar nada. */
+    #[DataProvider('disparadoresDeMySqlQueNoProtegen')]
+    #[Group('solo-mysql')]
+    public function test_en_mysql_falla_un_disparador_con_el_nombre_del_paquete_que_no_protege(string $nombre, string $tabla, string $crear, string $dice): void
+    {
+        $this->soloEn('mysql');
+        $this->comoDueno(fn (Connection $dueno) => $dueno->unprepared("DROP TRIGGER {$nombre}; CREATE TRIGGER {$nombre} {$crear}"));
+
+        $this->doctor()
+            ->expectsOutputToContain("El disparador {$nombre} de «{$tabla}» {$dice}")
+            ->doesntExpectOutputToContain("«{$tabla}» tiene su disparador {$nombre}.")
+            ->assertExitCode(1);
+    }
+
+    /** @return array<string, array{string, string, string, string}> */
+    public static function disparadoresDeMySqlQueNoProtegen(): array
+    {
+        return [
+            'en otro momento' => ['audits_no_update', 'audits', 'AFTER INSERT ON audits FOR EACH ROW SET @nada = 1', 'no es el del paquete: corre AFTER INSERT'],
+            'sin rechazar' => ['audits_no_delete', 'audits', 'BEFORE DELETE ON audits FOR EACH ROW SET @nada = 1', 'no rechaza: su cuerpo no lleva SIGNAL'],
+            'sin anotar el intento' => ['activity_log_no_update', 'activity_log', "BEFORE UPDATE ON activity_log FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'No.'", 'rechaza sin anotar el intento en activity_rejections'],
+            'el de la tabla de candados sin rechazar' => ['activity_chain_locks_no_update', 'activity_chain_locks', 'BEFORE UPDATE ON activity_chain_locks FOR EACH ROW SET NEW.chain = OLD.chain', 'no rechaza: su cuerpo no lleva SIGNAL'],
+        ];
+    }
+
+    #[DataProvider('disparadoresDePostgresQueNoProtegen')]
+    #[Group('solo-pgsql')]
+    public function test_en_postgres_falla_un_disparador_con_el_nombre_del_paquete_que_no_protege(string $nombre, string $crear, string $dice): void
+    {
+        $this->soloEn('pgsql');
+        $this->comoDueno(fn (Connection $dueno) => $dueno->unprepared(<<<SQL
+            CREATE OR REPLACE FUNCTION traza_no_hace_nada() RETURNS TRIGGER AS \$\$ BEGIN RETURN NEW; END; \$\$ LANGUAGE plpgsql;
+            DROP TRIGGER {$nombre} ON audits;
+            CREATE TRIGGER {$nombre} {$crear};
+            SQL));
+
+        $this->doctor()
+            ->expectsOutputToContain("El disparador {$nombre} de «audits» {$dice}")
+            ->doesntExpectOutputToContain("«audits» tiene su disparador {$nombre}.")
+            ->assertExitCode(1);
+    }
+
+    /** @return array<string, array{string, string, string}> */
+    public static function disparadoresDePostgresQueNoProtegen(): array
+    {
+        return [
+            'en otro momento' => ['audits_no_update', 'AFTER INSERT ON audits FOR EACH ROW EXECUTE FUNCTION audits_son_inalterables()', 'no es el del paquete: tiene que correr BEFORE UPDATE'],
+            'por sentencia y no por fila' => ['audits_no_delete', 'BEFORE DELETE ON audits FOR EACH STATEMENT EXECUTE FUNCTION audits_son_inalterables()', 'no es el del paquete: tiene que correr BEFORE DELETE'],
+            'sin rechazar' => ['audits_no_truncate', 'BEFORE TRUNCATE ON audits FOR EACH STATEMENT EXECUTE FUNCTION traza_no_hace_nada()', 'no rechaza: su función, traza_no_hace_nada, no lleva RAISE EXCEPTION'],
+            'solo con algunas columnas' => ['audits_no_update', 'BEFORE UPDATE OF event ON audits FOR EACH ROW EXECUTE FUNCTION audits_son_inalterables()', 'no es el del paquete: corre solo si cambian algunas columnas'],
+            'con una condición' => ['audits_no_delete', "BEFORE DELETE ON audits FOR EACH ROW WHEN (OLD.event = 'nunca') EXECUTE FUNCTION audits_son_inalterables()", 'no es el del paquete: lleva una condición WHEN'],
+        ];
+    }
+
+    /** MySQL y MariaDB no disparan los disparadores en lo que borra o cambia una llave foránea (medido). */
+    #[Group('solo-mysql')]
+    public function test_en_mysql_falla_una_llave_foranea_en_cascada_desde_una_cadena(): void
+    {
+        $this->soloEn('mysql');
+        $this->conUnaLlaveForaneaEnCascada(function (): void {
+            DB::connection('prueba')->delete("delete from padres where id = '7'");
+            $this->assertSame(0, DB::connection('prueba')->table('audits')->count(), 'La cascada pasó por el disparador.');
+
+            $this->doctor()
+                ->expectsOutputToContain('«audits» tiene la llave foránea audits_padre_foreign hacia «padres» con ON DELETE CASCADE')
+                ->assertExitCode(1)
+                ->run();
+        });
+    }
+
+    /** En Postgres la cascada sí pasa por el disparador (medido): ahí no hay nada que revisar. */
+    #[Group('solo-pgsql')]
+    public function test_en_postgres_una_llave_foranea_en_cascada_choca_con_el_disparador(): void
+    {
+        $this->soloEn('pgsql');
+        $this->conUnaLlaveForaneaEnCascada(function (): void {
+            $this->assertStringContainsString(Audit::PROTECTION_MESSAGE, (string) $this->rechazo(DB::connection('prueba'), "DELETE FROM padres WHERE id = '7'"));
+            $this->assertSame(1, DB::connection('prueba')->table('audits')->count());
+
+            $this->doctor()->doesntExpectOutputToContain('llave foránea')->run();
+        });
+    }
+
+    /** Una tabla `padres` de la que cuelga `audits` con `ON DELETE CASCADE`, y un registro colgado de ella. */
+    private function conUnaLlaveForaneaEnCascada(Closure $hace): void
+    {
+        $this->comoDueno(function (Connection $dueno): void {
+            $dueno->getSchemaBuilder()->create('padres', fn (Blueprint $tabla) => $tabla->string('id', 36)->primary());
+            $dueno->table('padres')->insert(['id' => '7']);
+            $dueno->getSchemaBuilder()->table('audits', fn (Blueprint $tabla) => $tabla->foreign('user_id', 'audits_padre_foreign')->references('id')->on('padres')->cascadeOnDelete());
+        });
+        if (self::enMySql()) {
+            $this->raiz()->unprepared("GRANT SELECT, DELETE ON traza.padres TO '".self::APP."'@'%'");
+        } else {
+            $this->comoDueno(fn (Connection $dueno) => $dueno->unprepared('GRANT SELECT, DELETE ON padres TO traza_app'));
+        }
+
+        try {
+            $this->registro();
+            $this->comoLaApp();
+            $hace();
+        } finally {
+            if (self::enMySql()) {
+                $this->raiz()->unprepared("REVOKE SELECT, DELETE ON traza.padres FROM '".self::APP."'@'%'");
+            }
+        }
     }
 
     #[Group('solo-pgsql')]
@@ -237,13 +413,16 @@ class DoctorTest extends DatabaseTestCase
     {
         $this->soloEn('mysql');
 
-        // Medido: la app no ve ninguno, y quien migra ve los de las dos cadenas y el de la tabla de candados.
+        // Medido: en MySQL la app no ve ninguno, y quien migra ve los de las dos cadenas y el de la tabla de candados.
+        // En MariaDB depende de la versión: la 10.11.14 no le muestra ninguno a la app, y la 10.11.20 los cinco, sin TRIGGER.
+        // La tabla de rechazos no la ve en ninguna: el doctor decide por el permiso.
         $ve = fn (string $conexion): int => count(DB::connection($conexion)->select('select trigger_name from information_schema.triggers where trigger_schema = database()'));
-        $this->assertSame(0, $ve('prueba'));
+        $this->assertContains($ve('prueba'), self::enMariaDb() ? [0, 5] : [0]);
         $this->assertSame(5, $ve('dueno'));
+        $this->assertFalse(DB::connection('prueba')->getSchemaBuilder()->hasTable('activity_rejections'));
 
         $this->doctor(dueno: null)
-            ->expectsOutputToContain('no puede ver los disparadores')
+            ->expectsOutputToContain(self::sinVer())
             ->expectsOutputToContain('--owner')
             ->assertExitCode(1);
     }
@@ -253,7 +432,7 @@ class DoctorTest extends DatabaseTestCase
     {
         $this->soloEn('mysql');
 
-        $this->doctor(dueno: 'raiz')->expectsOutputToContain('no puede ver los disparadores')->assertExitCode(1);
+        $this->doctor(dueno: 'raiz')->expectsOutputToContain(self::sinVer())->assertExitCode(1);
     }
 
     #[Group('solo-mysql')]
@@ -263,7 +442,7 @@ class DoctorTest extends DatabaseTestCase
 
         // La conexión de la app, pasada como si fuera la de quien migra.
         $this->doctor(dueno: 'prueba')
-            ->expectsOutputToContain('no puede ver los disparadores')
+            ->expectsOutputToContain(self::sinVer())
             ->doesntExpectOutputToContain('le falta el disparador')
             ->doesntExpectOutputToContain('Falta la tabla activity_rejections')
             ->assertExitCode(1);
@@ -275,7 +454,7 @@ class DoctorTest extends DatabaseTestCase
         $this->soloEn('mysql');
 
         $this->doctor(dueno: 'otro_servidor')
-            ->expectsOutputToContain('no puede ver los disparadores')
+            ->expectsOutputToContain(self::sinVer())
             ->doesntExpectOutputToContain('No se pudo revisar')
             ->assertExitCode(1);
     }
@@ -312,7 +491,7 @@ class DoctorTest extends DatabaseTestCase
         $this->doctor(dueno: null, cuenta: 'traza_migra')
             ->expectsOutputToContain('La cuenta de la app (traza_migra@%) puede alterar')
             ->expectsOutputToContain('«audits» tiene su disparador audits_no_delete')
-            ->doesntExpectOutputToContain('no puede ver los disparadores')
+            ->doesntExpectOutputToContain(self::sinVer())
             ->assertExitCode(1);
     }
 
@@ -331,7 +510,8 @@ class DoctorTest extends DatabaseTestCase
         $this->soloEn('mysql');
 
         $app = "'".self::APP."'@'%'";
-        $this->raiz()->unprepared("CREATE ROLE IF NOT EXISTS traza_rol; GRANT ALL PRIVILEGES ON traza.* TO traza_rol; GRANT traza_rol TO {$app}; SET DEFAULT ROLE traza_rol TO {$app}");
+        // MariaDB nombra a la cuenta con FOR y no con TO.
+        $this->raiz()->unprepared("CREATE ROLE IF NOT EXISTS traza_rol; GRANT ALL PRIVILEGES ON traza.* TO traza_rol; GRANT traza_rol TO {$app}; SET DEFAULT ROLE traza_rol ".(self::enMariaDb() ? 'FOR' : 'TO')." {$app}");
 
         try {
             $fila = $this->registro();
@@ -343,7 +523,90 @@ class DoctorTest extends DatabaseTestCase
 
             $this->doctor()->expectsOutputToContain('La cuenta de la app (traza_app@%) tiene roles (traza_rol)')->assertExitCode(1)->run();
         } finally {
+            // MariaDB no le quita a la cuenta el rol por defecto que se borra.
+            if (self::enMariaDb()) {
+                $this->raiz()->unprepared("SET DEFAULT ROLE NONE FOR {$app}");
+            }
             $this->raiz()->unprepared('DROP ROLE IF EXISTS traza_rol');
+        }
+    }
+
+    #[Group('solo-mariadb')]
+    public function test_en_mariadb_falla_si_la_app_recibe_permisos_de_public(): void
+    {
+        $this->soloEn('mariadb');
+        $this->raiz()->unprepared('GRANT UPDATE ON traza.* TO PUBLIC');
+
+        try {
+            $fila = $this->registro();
+            $this->comoLaApp();
+
+            // Medido: lo que se da a PUBLIC no aparece en information_schema, y aun así llega al disparador.
+            $this->assertSame([], DB::connection('prueba')->select("select 1 from information_schema.schema_privileges where privilege_type = 'UPDATE'"));
+            $this->assertStringContainsString('La auditoría no se modifica', (string) $this->rechazo(DB::connection('prueba'), "UPDATE audits SET event = 'otro' WHERE id = {$fila->getKey()}"));
+
+            $this->doctor()
+                ->expectsOutputToContain('La cuenta de la app (traza_app@%) recibe permisos de PUBLIC (UPDATE ON `traza`.*)')
+                ->assertExitCode(1)
+                ->run();
+        } finally {
+            $this->raiz()->unprepared('REVOKE UPDATE ON traza.* FROM PUBLIC');
+        }
+    }
+
+    /** Cuenta lo que PUBLIC recibe sobre todo el servidor, sobre esta base o sobre una de sus tablas; no lo de otra base. */
+    #[DataProvider('permisosDePublic')]
+    #[Group('solo-mariadb')]
+    public function test_en_mariadb_lo_que_se_da_a_public_cuenta_si_alcanza_a_esta_base(string $permiso, string $sobre, ?string $dice): void
+    {
+        $this->soloEn('mariadb');
+        // Un permiso de tabla pide que la tabla exista.
+        $this->raiz()->unprepared('CREATE DATABASE IF NOT EXISTS otra_base; CREATE TABLE IF NOT EXISTS otra_base.audits (id int NOT NULL PRIMARY KEY)');
+        $this->raiz()->unprepared("GRANT {$permiso} ON {$sobre} TO PUBLIC");
+
+        try {
+            $doctor = $this->doctor();
+            $dice === null
+                ? $doctor->doesntExpectOutputToContain('recibe permisos de PUBLIC')->expectsOutputToContain('Sin fallas.')->assertExitCode(0)->run()
+                : $doctor->expectsOutputToContain("recibe permisos de PUBLIC ({$dice})")->assertExitCode(1)->run();
+        } finally {
+            $this->raiz()->unprepared("REVOKE {$permiso} ON {$sobre} FROM PUBLIC; DROP DATABASE IF EXISTS otra_base");
+        }
+    }
+
+    /** @return array<string, array{string, string, ?string}> */
+    public static function permisosDePublic(): array
+    {
+        return [
+            'global' => ['UPDATE', '*.*', 'UPDATE ON *.*'],
+            'de una tabla' => ['DELETE', 'traza.audits', 'DELETE ON `traza`.`audits`'],
+            'de una tabla que no es de la cadena' => ['SELECT', 'traza.migrations', 'SELECT ON `traza`.`migrations`'],
+            'de la base, con comodín' => ['INSERT', '`tra%`.*', 'INSERT ON `tra%`.*'],
+            'de otra base' => ['SELECT', 'otra_base.*', null],
+            'de una tabla de otra base' => ['UPDATE', 'otra_base.audits', null],
+        ];
+    }
+
+    #[Group('solo-mariadb')]
+    public function test_en_mariadb_un_rol_dado_a_public_es_una_falla(): void
+    {
+        $this->soloEn('mariadb');
+        $this->raiz()->unprepared('CREATE ROLE IF NOT EXISTS traza_publico; GRANT UPDATE ON traza.* TO traza_publico; GRANT traza_publico TO PUBLIC');
+
+        try {
+            $fila = $this->registro();
+            $this->comoLaApp();
+
+            // Medido: el rol vale para la app sin SET ROLE, y no aparece entre sus roles ni entre sus permisos.
+            $this->assertSame([], DB::connection('prueba')->select('select role_name from information_schema.applicable_roles'));
+            $this->assertStringContainsString('La auditoría no se modifica', (string) $this->rechazo(DB::connection('prueba'), "UPDATE audits SET event = 'otro' WHERE id = {$fila->getKey()}"));
+
+            $this->doctor()
+                ->expectsOutputToContain('recibe permisos de PUBLIC (el rol `traza_publico`)')
+                ->assertExitCode(1)
+                ->run();
+        } finally {
+            $this->raiz()->unprepared('REVOKE traza_publico FROM PUBLIC; DROP ROLE IF EXISTS traza_publico');
         }
     }
 
@@ -352,9 +615,12 @@ class DoctorTest extends DatabaseTestCase
     {
         $this->soloEn('mysql');
 
+        $sabor = self::enMariaDb() ? 'MariaDB' : 'MySQL';
+
         $this->doctor()
+            ->expectsOutputToContain("El servidor es {$sabor} ")
             ->expectsOutputToContain('LÍMITE')
-            ->expectsOutputToContain('Lo que MySQL rechaza por permiso no queda anotado')
+            ->expectsOutputToContain("Lo que {$sabor} rechaza por permiso no queda anotado")
             ->assertExitCode(0);
     }
 
@@ -370,7 +636,9 @@ class DoctorTest extends DatabaseTestCase
             ->run());
     }
 
+    /** MariaDB no tiene `enforce_gtid_consistency`. */
     #[Group('solo-mysql')]
+    #[Group('sin-mariadb')]
     public function test_en_mysql_gtid_encendido_es_una_falla(): void
     {
         $this->soloEn('mysql');
@@ -392,6 +660,43 @@ class DoctorTest extends DatabaseTestCase
         $this->comoDueno(fn (Connection $dueno) => $dueno->unprepared('DROP TABLE activity_rejections'));
 
         $this->doctor()->expectsOutputToContain('Falta la tabla activity_rejections')->assertExitCode(1);
+    }
+
+    #[Group('solo-mysql')]
+    public function test_en_mysql_falla_si_la_tabla_de_rechazos_no_es_myisam(): void
+    {
+        $this->soloEn('mysql');
+        // Como queda si el servidor cambió el motor al crearla.
+        $this->comoDueno(fn (Connection $dueno) => $dueno->unprepared('ALTER TABLE activity_rejections ENGINE = InnoDB'));
+
+        $this->doctor()
+            ->expectsOutputToContain('La tabla activity_rejections es InnoDB y no MyISAM')
+            ->doesntExpectOutputToContain('se anotan en activity_rejections')
+            ->assertExitCode(1);
+    }
+
+    #[Group('solo-mariadb')]
+    public function test_en_mariadb_el_doctor_no_habla_de_gtid_y_revisa_la_lectura_con_candado(): void
+    {
+        $this->soloEn('mariadb');
+
+        $this->doctor()
+            ->expectsOutputToContain('El servidor deja que un disparador anote el intento que rechaza')
+            ->expectsOutputToContain('innodb_snapshot_isolation está apagado')
+            ->expectsOutputToContain('activity_rejections, que es MyISAM')
+            ->doesntExpectOutputToContain('enforce_gtid_consistency')
+            ->assertExitCode(0);
+    }
+
+    #[Group('solo-mariadb')]
+    public function test_en_mariadb_innodb_snapshot_isolation_encendido_es_una_falla(): void
+    {
+        $this->soloEn('mariadb');
+
+        $this->conAjuste('innodb_snapshot_isolation', 'ON', 'OFF', fn () => $this->doctor()
+            ->expectsOutputToContain('innodb_snapshot_isolation está encendido')
+            ->assertExitCode(1)
+            ->run());
     }
 
     #[Group('solo-mysql')]
@@ -424,7 +729,9 @@ class DoctorTest extends DatabaseTestCase
         $this->doctor()->expectsOutputToContain('La cuenta de la app no puede leer activity_chain_locks')->assertExitCode(1);
     }
 
+    /** En MariaDB, `FOR UPDATE` pide solo SELECT: ver la prueba siguiente. */
     #[Group('solo-mysql')]
+    #[Group('sin-mariadb')]
     public function test_en_mysql_falla_si_la_app_no_puede_tomar_la_fila_de_candado(): void
     {
         $this->soloEn('mysql');
@@ -435,6 +742,80 @@ class DoctorTest extends DatabaseTestCase
         $this->assertStringContainsString('command denied', (string) $this->error(fn () => $this->registro())?->getMessage());
 
         $this->doctor()->expectsOutputToContain('La cuenta de la app no tiene UPDATE sobre activity_chain_locks')->assertExitCode(1);
+    }
+
+    #[Group('solo-mariadb')]
+    public function test_en_mariadb_la_app_toma_la_fila_de_candado_con_solo_select(): void
+    {
+        $this->soloEn('mariadb');
+        $this->raiz()->unprepared("REVOKE UPDATE ON traza.activity_chain_locks FROM '".self::APP."'@'%'");
+
+        // Medido: con solo SELECT, el alta toma la fila con `FOR UPDATE` y encadena.
+        $this->comoLaApp();
+        $this->assertNull($this->error(fn () => $this->registro()));
+        $this->assertNotNull($this->rechazo(DB::connection('prueba'), "UPDATE activity_chain_locks SET chain = 'otra'"));
+
+        $this->doctor()
+            ->doesntExpectOutputToContain('no tiene UPDATE sobre activity_chain_locks')
+            ->expectsOutputToContain('La cadena «audits» tiene su fila de candado');
+    }
+
+    /** Con solo SELECT la fila sigue siendo un candado: la otra sesión espera, no se cuela. */
+    #[Group('solo-mariadb')]
+    public function test_en_mariadb_con_solo_select_la_fila_de_candado_detiene_a_otra_sesion(): void
+    {
+        $this->soloEn('mariadb');
+        $this->raiz()->unprepared("REVOKE UPDATE ON traza.activity_chain_locks FROM '".self::APP."'@'%'");
+
+        $this->otraSesionEsperaElCandado();
+    }
+
+    /** Medido: quien espera la fila de candado más que `innodb_lock_wait_timeout` recibe el error 1205 y su alta no entra. */
+    #[Group('solo-mysql')]
+    public function test_en_mysql_quien_espera_el_candado_mas_que_el_limite_recibe_el_error_1205(): void
+    {
+        $this->soloEn('mysql');
+
+        $this->otraSesionEsperaElCandado();
+    }
+
+    /**
+     * Una sesión de la app da de alta un registro dentro de una transacción
+     * que no cierra; otra, con un segundo de espera, intenta lo mismo. Al
+     * cerrar la primera, la segunda entra.
+     */
+    private function otraSesionEsperaElCandado(): void
+    {
+        $this->comoLaApp();
+        $una = DB::connection('prueba');
+        DB::connection('otra')->unprepared('SET SESSION innodb_lock_wait_timeout = 1');
+        $enLaOtra = function (): ?Throwable {
+            config(['audit.drivers.database.connection' => 'otra']);
+
+            try {
+                return $this->error(fn () => $this->registro());
+            } finally {
+                config(['audit.drivers.database.connection' => null]);
+            }
+        };
+
+        $una->beginTransaction();
+
+        try {
+            $this->registro();
+            $this->assertStringContainsString('1205 Lock wait timeout exceeded', (string) $enLaOtra()?->getMessage());
+        } finally {
+            $una->rollBack();
+        }
+
+        $this->assertNull($enLaOtra());
+        $this->assertSame(1, $una->table('audits')->count());
+    }
+
+    /** Lo que dice el doctor cuando no tiene con qué ver los disparadores y la tabla de rechazos. */
+    private static function sinVer(): string
+    {
+        return self::enMariaDb() ? 'no puede ver la tabla de rechazos' : 'no puede ver los disparadores';
     }
 
     /** Cambia un ajuste del servidor mientras corre el bloque. */
@@ -449,9 +830,10 @@ class DoctorTest extends DatabaseTestCase
         }
     }
 
+    /** Con `mysql` corre también en MariaDB, que usa la misma pieza de motor. */
     private function soloEn(string $motor): void
     {
-        if (self::motor() !== $motor) {
+        if (! in_array($motor, self::enMariaDb() ? ['mysql', 'mariadb'] : [self::motor()], true)) {
             $this->markTestSkipped("Solo aplica a {$motor}.");
         }
     }

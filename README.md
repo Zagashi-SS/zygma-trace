@@ -4,12 +4,16 @@ Trazabilidad de actividad para sistemas Laravel. Contesta, de un usuario: qué
 cambió, qué eliminó, qué actualizó, qué presionó y desde dónde, y deja prueba
 de que nadie alteró ese registro.
 
-Corre en Postgres 16 y en MySQL 8.4, con PHP 8.5 y Laravel 13.
+Corre en Postgres 16 o posterior, en MySQL 8.4 y en MariaDB 10.11, con PHP 8.5
+y Laravel 13. MariaDB con Galera no está medido.
 
 ## Instalar
 
 Los pasos están en [INSTALL.md](INSTALL.md). Antes de cada versión, esa guía se
-ejecuta tal cual sobre una instalación limpia, en los dos motores.
+ejecuta tal cual sobre una instalación limpia, en Postgres y en MySQL. MariaDB
+sigue los pasos de MySQL con lo que cambia según su sección, «En MariaDB»: la
+guía no se ejecuta ahí, y lo que dice está medido con las pruebas del paquete
+contra MariaDB 10.11.
 
 ## Lo que este repo cita y no trae
 

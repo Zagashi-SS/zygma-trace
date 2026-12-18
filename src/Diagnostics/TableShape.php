@@ -44,14 +44,14 @@ final class TableShape
 
     /**
      * @param  class-string<Model>  $modelo
-     * @param  array<string, string>  $tipos  el tipo que el motor da a cada columna que entra al hash
+     * @param  array{audits: array<string, string>, activity: array<string, string>}  $tipos  el tipo que el motor da a cada columna que entra al hash, en la auditoría y en la actividad
      * @return list<Finding>
      */
     public static function mismatches(Connection $conexion, string $tabla, string $modelo, array $tipos): array
     {
         [$esperadas, $tipos] = match (true) {
-            is_a($modelo, Audit::class, true) => [self::AUDITS, $tipos],
-            is_a($modelo, Activity::class, true) => [self::ACTIVITY, $tipos],
+            is_a($modelo, Audit::class, true) => [self::AUDITS, $tipos['audits']],
+            is_a($modelo, Activity::class, true) => [self::ACTIVITY, $tipos['activity']],
             default => [self::CHAIN, []],
         };
 

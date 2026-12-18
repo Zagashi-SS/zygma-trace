@@ -305,6 +305,18 @@ class BateriaDeAceptacionTest extends AnfitrionTestCase
         $this->assertSame(4, Activity::query()->count(), 'El hecho propio del sistema no se anotó: la prueba no probó nada.');
     }
 
+    /** Un anfitrión que da canal a sus rutas: la batería espera el de su mapa, en la auditoría y en cada hecho. */
+    public function test_con_un_mapa_de_canales_espera_el_canal_del_mapa(): void
+    {
+        config(['activity.channels' => ['_bateria/*' => 'panel']]);
+
+        $this->test_crear_actualizar_eliminar_y_restaurar_dejan_una_fila_por_cambio();
+        $this->test_entrar_salir_y_fallar_el_acceso_dejan_hechos_encadenados();
+
+        $this->assertContains('canal:panel', explode(',', (string) Audit::query()->value('tags')));
+        $this->assertSame(['panel'], Activity::query()->get()->pluck('context.canal')->unique()->values()->all());
+    }
+
     /** La regla vigente: en MySQL la batería pide la cuenta dueña y la de la app, también en local. */
     #[Group('solo-mysql')]
     public function test_en_mysql_pide_dos_cuentas(): void

@@ -4,8 +4,13 @@ declare(strict_types=1);
 
 namespace Zygma\Trace\Tests\Database;
 
+use Carbon\CarbonImmutable;
+use Zygma\Trace\ActivityRecorder;
+use Zygma\Trace\Engines\Engine;
+use Zygma\Trace\Enums\AccessActivity;
 use Zygma\Trace\Models\Activity;
 use Zygma\Trace\Models\Audit;
+use Zygma\Trace\Tests\Support\Vectores;
 use Illuminate\Database\Connection;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -66,6 +71,42 @@ class VerificarLasCadenasTest extends DatabaseTestCase
             ->assertFailed();
 
         $this->assertSame($ultima->hash, $modelo::lastHead()['hash'] ?? null, 'La cabeza perdida sigue guardada: la pasada que la echa de menos no la pisa.');
+    }
+
+    /**
+     * Desde la `v0.2.0` cada hecho lleva su canal en el contexto. Lo que cambia
+     * es lo que dice la fila nueva, no la receta: las filas de antes, sin
+     * canal, y las de después, con él, son una sola cadena íntegra. Las de
+     * antes son las de los vectores, tal cual: la primera sin contexto y la
+     * segunda con contexto y sin canal.
+     */
+    public function test_una_cadena_con_hechos_de_antes_y_de_despues_del_canal_es_integra(): void
+    {
+        Vectores::fijarLlaveYZona();
+        config(['activity.enabled' => true]);
+
+        $deAntes = array_slice(array_values(Vectores::casos('activity_log')), 0, 2);
+        foreach ($deAntes as [$fila]) {
+            // La fila del vector trae la fecha como la devuelve Postgres: se guarda como la guarda este motor.
+            $fila['occurred_at'] = app(Engine::class)->instantToStorage(CarbonImmutable::parse($fila['occurred_at']));
+            (new Activity)->setRawAttributes($fila)->save();
+        }
+        app(ActivityRecorder::class)->record(AccessActivity::Logout, null);
+        app(ActivityRecorder::class)->record(AccessActivity::Login, null, ['total' => 3]);
+
+        $hechos = Activity::query()->orderBy('id')->get();
+        $this->assertSame(array_column($deAntes, 2), $hechos->take(2)->pluck('hash')->all(), 'Las filas de antes no dan su hash literal.');
+        $this->assertSame($hechos[1]->hash, $hechos[2]->previous_hash, 'La primera fila con canal no encadena con la última de antes.');
+
+        [$sinContexto, $sinCanal, $salida, $entrada] = $hechos->pluck('context')->all();
+        $this->assertNull($sinContexto);
+        $this->assertArrayNotHasKey('canal', $sinCanal);
+        $this->assertArrayHasKey('canal', $salida);
+        $this->assertEqualsCanonicalizing(['canal', 'total'], array_keys($entrada));
+
+        $this->artisan('activity:verify')
+            ->expectsOutputToContain('Cadena íntegra · 4')
+            ->assertExitCode(0);
     }
 
     /**

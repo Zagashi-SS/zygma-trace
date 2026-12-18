@@ -20,12 +20,19 @@ final class PostgresEngine implements Engine
     /** La versión más vieja contra la que corren las pruebas del paquete. */
     private const int OLDEST = 16;
 
-    private const string REPONER = 'Repónlo desde una migración, con la cuenta que migra: Engine::protect() crea los que falten.';
+    private const string REPONER = 'Repónlo desde una migración, con la cuenta que migra: Engine::protect() crea los tres de nuevo.';
 
-    /** El tipo de las columnas que entran al hash: con otro, lo leído no es lo sellado. */
+    /**
+     * El `tgtype` de cada disparador del paquete: la suma de sus bits en
+     * `pg_trigger`. 1 es por fila, 2 antes, 8 `DELETE`, 16 `UPDATE` y 32
+     * `TRUNCATE`.
+     */
+    private const array TRIGGER_TYPES = ['UPDATE' => 1 | 2 | 16, 'DELETE' => 1 | 2 | 8, 'TRUNCATE' => 2 | 32];
+
+    /** El tipo de las columnas que entran al hash, en la auditoría y en la actividad: con otro, lo leído no es lo sellado. */
     private const array TYPES = [
-        'old_values' => 'text', 'new_values' => 'text', 'created_at' => 'timestamp', 'updated_at' => 'timestamp',
-        'context' => 'jsonb', 'occurred_at' => 'timestamptz',
+        'audits' => ['old_values' => 'text', 'new_values' => 'text', 'created_at' => 'timestamp', 'updated_at' => 'timestamp'],
+        'activity' => ['id' => 'uuid', 'context' => 'jsonb', 'occurred_at' => 'timestamptz', 'trace_id' => 'uuid'],
     ];
 
     /**
@@ -41,6 +48,9 @@ final class PostgresEngine implements Engine
 
     /** Nada que dar de alta: el candado consultivo no necesita una fila. */
     public function registerChain(Connection $conexion, string $tabla): void {}
+
+    /** Ni de baja. */
+    public function unregisterChain(Connection $conexion, string $tabla): void {}
 
     /** Al dueño de una tabla nada le impide ponerle disparadores. */
     public function assertCanProtect(Connection $conexion): void {}
@@ -139,27 +149,43 @@ final class PostgresEngine implements Engine
     }
 
     /**
-     * Los tres disparadores, y encendidos: el dueño de la tabla puede apagar
-     * uno sin borrarlo.
+     * Los tres disparadores, encendidos y como los crea el paquete: el dueño
+     * de la tabla puede apagar uno sin borrarlo, o poner otro con su nombre.
+     * Cada uno corre antes de su operación, en cada fila salvo el de
+     * `TRUNCATE`, sin condición `WHEN` ni lista de columnas (`UPDATE OF`), y
+     * su función rechaza con `RAISE EXCEPTION`. En Postgres lo que borra o
+     * cambia una llave foránea sí pasa por ellos (medido).
      *
      * @return list<Finding>
      */
     private function triggerFindings(Connection $conexion, string $tabla): array
     {
-        $estados = array_column($conexion->select(
-            'select t.tgname as nombre, t.tgenabled as estado from pg_trigger t
-                join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace
+        $disparadores = [];
+
+        foreach ($conexion->select(
+            'select t.tgname as nombre, t.tgenabled as estado, t.tgtype as tipo, p.proname as funcion, p.prosrc as cuerpo,
+                t.tgqual is not null as condicionado, cardinality(t.tgattr::int2[]) > 0 as por_columnas from pg_trigger t
+                join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace join pg_proc p on p.oid = t.tgfoid
                 where n.nspname = current_schema() and c.relname = ? and not t.tgisinternal',
             [$tabla],
-        ), 'estado', 'nombre');
+        ) as $fila) {
+            $disparadores[(string) $fila->nombre] = $fila;
+        }
 
         $hallazgos = [];
 
-        foreach (["{$tabla}_no_update", "{$tabla}_no_delete", "{$tabla}_no_truncate"] as $nombre) {
-            $hallazgos[] = match ($estados[$nombre] ?? null) {
-                null => Finding::failure("A «{$tabla}» le falta el disparador {$nombre}: nada impide tocar sus filas. ".self::REPONER),
+        foreach (["{$tabla}_no_update" => 'UPDATE', "{$tabla}_no_delete" => 'DELETE', "{$tabla}_no_truncate" => 'TRUNCATE'] as $nombre => $operacion) {
+            $disparador = $disparadores[$nombre] ?? null;
+            $cuando = $operacion === 'TRUNCATE' ? 'BEFORE TRUNCATE, por sentencia' : "BEFORE {$operacion}, por fila";
+
+            $hallazgos[] = match (true) {
+                $disparador === null => Finding::failure("A «{$tabla}» le falta el disparador {$nombre}: nada impide tocar sus filas. ".self::REPONER),
+                (int) $disparador->tipo !== self::TRIGGER_TYPES[$operacion] => Finding::failure("El disparador {$nombre} de «{$tabla}» no es el del paquete: tiene que correr {$cuando}. ".self::REPONER),
+                (bool) $disparador->por_columnas => Finding::failure("El disparador {$nombre} de «{$tabla}» no es el del paquete: corre solo si cambian algunas columnas, y tiene que correr con cualquiera. ".self::REPONER),
+                (bool) $disparador->condicionado => Finding::failure("El disparador {$nombre} de «{$tabla}» no es el del paquete: lleva una condición WHEN, y tiene que correr siempre. ".self::REPONER),
+                preg_match('/\bRAISE\s+EXCEPTION\b/i', (string) $disparador->cuerpo) !== 1 => Finding::failure("El disparador {$nombre} de «{$tabla}» no rechaza: su función, {$disparador->funcion}, no lleva RAISE EXCEPTION. ".self::REPONER),
                 // `O` es encendido y `A` siempre encendido; `D` apagado y `R` solo en una réplica.
-                'O', 'A' => Finding::ok("«{$tabla}» tiene su disparador {$nombre}."),
+                in_array($disparador->estado, ['O', 'A'], true) => Finding::ok("«{$tabla}» tiene su disparador {$nombre}."),
                 default => Finding::failure("El disparador {$nombre} de «{$tabla}» está apagado: nada impide tocar sus filas. Enciéndelo con ALTER TABLE {$tabla} ENABLE TRIGGER {$nombre}, con la cuenta dueña."),
             };
         }

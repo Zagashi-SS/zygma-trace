@@ -13,8 +13,9 @@ use Illuminate\Database\Eloquent\Model;
 /**
  * Lo que cambia de un motor de base de datos a otro.
  *
- * Hay una pieza para Postgres y otra para MySQL. Se elige por el driver de la
- * conexión de `activity.connection`, y se pide al contenedor: `app(Engine::class)`.
+ * Hay una pieza para Postgres y otra para MySQL, que sirve también a MariaDB.
+ * Se elige por el driver de la conexión de `activity.connection`, y se pide al
+ * contenedor: `app(Engine::class)`.
  */
 interface Engine
 {
@@ -38,6 +39,14 @@ interface Engine
     public function registerChain(Connection $conexion, string $tabla): void;
 
     /**
+     * Da de baja una cadena: lo contrario de `registerChain()`, para revertir
+     * una migración, con la cuenta dueña. Lo que el motor creó para las
+     * cadenas se va con la última, y solo si lo creó el paquete: mientras otra
+     * cadena o una tabla protegida lo use, se queda.
+     */
+    public function unregisterChain(Connection $conexion, string $tabla): void;
+
+    /**
      * Se detiene, diciendo qué falta, si la cuenta que migra no puede proteger
      * una tabla en este servidor. Las migraciones lo llaman antes de crear la
      * suya: una tabla encadenada sin protección es peor que no tenerla.
@@ -47,8 +56,8 @@ interface Engine
     /**
      * Hace que la base rechace, con ese mensaje, editar o borrar una fila de la
      * tabla, y anota el intento donde el motor lo permite. Vaciarla también
-     * queda rechazado: en Postgres por un disparador, en MySQL porque la
-     * cuenta de la app no tiene el permiso.
+     * queda rechazado: en Postgres por un disparador, en MySQL y MariaDB
+     * porque la cuenta de la app no tiene el permiso.
      *
      * Desde una migración, con la cuenta dueña. Repetirlo crea lo que falte.
      * La tabla tiene una columna `id`, que es lo que se anota de la fila.

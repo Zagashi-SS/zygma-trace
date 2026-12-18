@@ -41,7 +41,9 @@ return new class extends Migration
     private function crear(Builder $esquema): void
     {
         $esquema->create('activity_log', function (Blueprint $table): void {
-            $table->uuid('id')->primary();
+            // `char` y no `uuid`: con el driver `mariadb`, `uuid()` crea el tipo
+            // nativo de MariaDB. Así la tabla es la misma con los dos drivers.
+            $table->char('id', 36)->primary();
             $table->unsignedBigInteger('user_id')->nullable();
             $table->string('user_name')->nullable();
             $table->string('event', 64);
@@ -54,7 +56,7 @@ return new class extends Migration
             $table->char('session_hash', 64)->nullable();
             // `datetime`, en UTC: `timestamp` cambia la fecha con la zona de la sesión.
             $table->dateTime('occurred_at', 6);
-            $table->uuid('trace_id')->nullable()->index();
+            $table->char('trace_id', 36)->nullable()->index();
             $table->char('previous_hash', 64)->nullable();
             $table->char('hash', 64)->nullable();
 
@@ -74,14 +76,17 @@ return new class extends Migration
             return;
         }
 
-        // Deshace lo que hizo `up()`. La protección se la puso aunque la tabla
-        // ya existiera, así que se la quita siempre. Borrarla, solo si la creó
-        // esta migración, que es la que lleva la marca.
-        app(Engine::class)->unprotect($esquema->getConnection(), 'activity_log');
+        // Deshace lo que hizo `up()`. La protección y la fila de candado se
+        // las puso aunque la tabla ya existiera, así que se las quita siempre.
+        // Borrarla, solo si la creó esta migración, que es la que lleva la marca.
+        $motor = app(Engine::class);
+        $motor->unprotect($esquema->getConnection(), 'activity_log');
 
         if (CreatedTables::has($esquema, 'activity_log')) {
             $esquema->drop('activity_log');
         }
+
+        $motor->unregisterChain($esquema->getConnection(), 'activity_log');
     }
 
     private function conexion(): ?string

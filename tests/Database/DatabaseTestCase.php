@@ -23,13 +23,19 @@ use Throwable;
 
 /**
  * La base de las pruebas que necesitan un motor de verdad. Corren con
- * `bin/probar-con-base.sh <pgsql|mysql>`, que levanta el motor y pasa dónde
- * está.
+ * `bin/probar-con-base.sh <pgsql|mysql|mariadb>`, que levanta el motor y pasa
+ * dónde está.
  *
  * Cada prueba empieza con la base vacía y recién migrada. Migra el dueño y la
  * prueba corre con la cuenta de la app, como en un sistema instalado. En MySQL
  * son dos cuentas distintas y la app solo lee e inserta; en Postgres es la
  * misma, porque ahí los disparadores rechazan también al dueño.
+ *
+ * MariaDB corre con la misma pieza que MySQL, así que aquí cuenta como MySQL:
+ * `enMySql()` es cierto para los dos, y el grupo `solo-mysql` corre en los dos.
+ * Lo que solo existe en MySQL 8.4 va además en el grupo `sin-mariadb`, y lo que
+ * solo existe en MariaDB, en `solo-mariadb`. Con MariaDB las pruebas entran con
+ * el driver `mysql` de Laravel, salvo que `PRUEBA_DB_DRIVER` pida `mariadb`.
  *
  * Cuatro conexiones: `prueba`, la principal; `otra`, una segunda sesión de la
  * app; `duena`, la cuenta que migra, como la declara un anfitrión; y `raiz`,
@@ -39,19 +45,22 @@ abstract class DatabaseTestCase extends TestCase
 {
     private const BASE = 'traza';
 
+    /** Si este proceso ya dijo con qué driver y contra qué servidor corren sus pruebas. */
+    private static bool $anunciada = false;
+
     protected function defineEnvironment($app): void
     {
         parent::defineEnvironment($app);
 
-        $motor = self::motor();
+        $driver = self::driver();
         $conexion = fn (string $usuario, ?string $base): array => [
-            'driver' => $motor,
+            'driver' => $driver,
             'host' => (string) env('PRUEBA_DB_HOST'),
             'port' => (string) env('PRUEBA_DB_PUERTO'),
             'database' => $base,
             'username' => $usuario,
             'password' => (string) env('PRUEBA_DB_CLAVE'),
-            'charset' => $motor === 'mysql' ? 'utf8mb4' : 'utf8',
+            'charset' => self::enMySql() ? 'utf8mb4' : 'utf8',
             'prefix' => '',
         ];
 
@@ -60,8 +69,8 @@ abstract class DatabaseTestCase extends TestCase
         $app['config']->set('database.connections.otra', $conexion(self::app(), self::BASE));
         $app['config']->set('database.connections.duena', $conexion(self::dueno(), self::BASE));
         $app['config']->set('database.connections.raiz', $conexion(
-            $motor === 'mysql' ? 'root' : 'postgres',
-            $motor === 'mysql' ? null : 'postgres',
+            self::enMySql() ? 'root' : 'postgres',
+            self::enMySql() ? null : 'postgres',
         ));
         $app['config']->set('activity.chain.key', 'llave-de-prueba');
     }
@@ -77,6 +86,23 @@ abstract class DatabaseTestCase extends TestCase
         // `run()` y no el destructor del comando: tiene que correr con la cuenta del dueño.
         $this->assertSame(0, $this->comoDueno(fn () => $this->artisan('migrate')->run()));
         $this->darPermisosALaApp();
+        $this->anunciar();
+    }
+
+    /**
+     * Dice una vez, en la salida de errores, el driver con el que entró la
+     * conexión y la versión del servidor: `scripts/verificar.sh` exige que sea
+     * el driver que pidió la corrida y anota la versión.
+     */
+    private function anunciar(): void
+    {
+        if (self::$anunciada) {
+            return;
+        }
+
+        self::$anunciada = true;
+        $servidor = DB::scalar(self::enMySql() ? 'select version()' : 'show server_version');
+        fwrite(STDERR, sprintf("Base de las pruebas: driver %s · servidor %s\n", DB::connection()->getDriverName(), $servidor));
     }
 
     protected function tearDown(): void
@@ -95,14 +121,34 @@ abstract class DatabaseTestCase extends TestCase
     {
         $motor = (string) env('PRUEBA_DB_MOTOR');
 
-        return in_array($motor, ['pgsql', 'mysql'], true)
+        return in_array($motor, ['pgsql', 'mysql', 'mariadb'], true)
             ? $motor
-            : throw new RuntimeException('Estas pruebas corren con bin/probar-con-base.sh <pgsql|mysql>.');
+            : throw new RuntimeException('Estas pruebas corren con bin/probar-con-base.sh <pgsql|mysql|mariadb>.');
     }
 
+    /**
+     * El driver de Laravel de las conexiones: el del motor, y con MariaDB,
+     * `mysql` o el que pida `PRUEBA_DB_DRIVER`.
+     */
+    protected static function driver(): string
+    {
+        $driver = (string) env('PRUEBA_DB_DRIVER') ?: (self::motor() === 'pgsql' ? 'pgsql' : 'mysql');
+        $admitidos = self::enMariaDb() ? ['mysql', 'mariadb'] : [self::motor()];
+
+        return in_array($driver, $admitidos, true)
+            ? $driver
+            : throw new RuntimeException('Con '.self::motor().' las pruebas entran con el driver '.implode(' o ', $admitidos).", no con «{$driver}».");
+    }
+
+    /** MySQL o MariaDB: los dos corren con la misma pieza de motor. */
     protected static function enMySql(): bool
     {
-        return self::motor() === 'mysql';
+        return self::motor() !== 'pgsql';
+    }
+
+    protected static function enMariaDb(): bool
+    {
+        return self::motor() === 'mariadb';
     }
 
     /** Corre algo con la cuenta que migra, y vuelve a la de la app. */

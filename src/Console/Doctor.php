@@ -99,7 +99,7 @@ class Doctor extends Command
         try {
             $motor = $this->laravel->make(Engine::class);
         } catch (RuntimeException $error) {
-            return [Finding::failure($error->getMessage().' Apunta la conexión de la actividad (ACTIVITY_DB_CONNECTION, o la principal) a uno de esos dos motores.')];
+            return [Finding::failure($error->getMessage().' Apunta la conexión de la actividad (ACTIVITY_DB_CONNECTION, o la principal) a uno de esos tres motores.')];
         }
 
         $hallazgos = [];
@@ -173,8 +173,9 @@ class Doctor extends Command
     {
         $proveedor = (string) config('activity.actor.provider');
         $proxies = $this->proxiesDeConfianza();
-        $cola = (string) config('queue.default');
-        $driver = (string) config("queue.connections.{$cola}.driver");
+        $conexion = (string) config('queue.default');
+        $driver = (string) config("queue.connections.{$conexion}.driver");
+        $cola = (string) (config('activity.queue') ?: config("queue.connections.{$conexion}.queue", 'default'));
 
         return [
             is_array(config("auth.providers.{$proveedor}"))
@@ -185,8 +186,8 @@ class Doctor extends Command
                 : Finding::ok('Los proxies de confianza están acotados.'),
             // Por el driver y no por el nombre: una conexión puede llamarse de otro modo y ser `sync`.
             $driver === 'sync'
-                ? Finding::failure("La cola por defecto («{$cola}») usa el driver sync: los hechos se escriben dentro de la petición. Define QUEUE_CONNECTION con una cola de verdad y deja un worker corriendo.")
-                : Finding::ok("Los hechos se escriben por la cola «{$cola}», con el driver {$driver}: si ese driver usa un worker, tiene que estar corriendo."),
+                ? Finding::failure("La cola por defecto («{$conexion}») usa el driver sync: los hechos se escriben dentro de la petición. Define QUEUE_CONNECTION con una cola de verdad y deja un worker corriendo.")
+                : Finding::ok("Los hechos se escriben por la cola «{$cola}» de la conexión «{$conexion}», con el driver {$driver}. Si ese driver usa un worker, tiene que estar corriendo, y uno solo en todo el sistema atiende esa cola: con dos, la cadena de hechos se bifurca. La elige ACTIVITY_QUEUE."),
             // Apagado es como nace y no es una falla, pero sin decirlo una instalación sin un solo hecho se ve igual que una sana.
             config('activity.enabled') === true
                 ? Finding::ok('El registro de actividad está encendido: los accesos y los demás hechos se anotan.')

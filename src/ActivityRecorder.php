@@ -7,16 +7,22 @@ namespace Zygma\Trace;
 use Zygma\Trace\Contracts\ActivityKind;
 use Zygma\Trace\Jobs\RecordActivity;
 use Zygma\Trace\Support\ActivityContext;
+use Zygma\Trace\Support\Channel;
 use Zygma\Trace\Support\Trace;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 
-/** Anota una fila de actividad por la cola, con la petición que la provocó. */
+/** Anota una fila de actividad por la cola de `activity.queue`, con la petición que la provocó. */
 class ActivityRecorder
 {
     /**
-     * @param  array<string, mixed>  $extra  Lo propio del evento; se suma al contexto de la petición.
+     * El contexto lleva siempre `canal`: el de la petición que se le pasa, por
+     * su ruta según `activity.channels`, como lleva su IP y su agente. Sin
+     * ella, por dónde entró lo que lo anota: la ruta de la petición en curso,
+     * `worker` o `cli:<comando>`.
+     *
+     * @param  array<string, mixed>  $extra  Lo propio del evento; se suma al contexto de la petición y a su canal, y les gana si repite una clave.
      * @param  Request|null  $peticion  La que lo provocó, cuando se anota desde un job y `request()` ya no es ella.
      * @param  Model|null  $sujeto  El registro del que trata el hecho.
      */
@@ -26,6 +32,7 @@ class ActivityRecorder
             return;
         }
 
+        $canal = $peticion === null ? Channel::current() : Channel::of($peticion);
         $peticion = ActivityContext::fromRequest($peticion ?? request());
 
         RecordActivity::dispatch([
@@ -38,9 +45,9 @@ class ActivityRecorder
             'user_agent' => $peticion['user_agent'],
             'session_hash' => $peticion['session_hash'],
             'trace_id' => Trace::current(),
-            'context' => [...$peticion['context'], ...$extra] ?: null,
+            'context' => ['canal' => $canal, ...$peticion['context'], ...$extra],
             'occurred_at' => now(),
-        ]);
+        ])->onQueue(config('activity.queue'));
     }
 
     /**

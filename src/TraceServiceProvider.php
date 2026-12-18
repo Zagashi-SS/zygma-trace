@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Zygma\Trace;
 
+use Composer\InstalledVersions;
 use Zygma\Trace\Console\Doctor;
 use Zygma\Trace\Console\SendChainHeads;
 use Zygma\Trace\Console\VerifyActivityChain;
@@ -25,11 +26,14 @@ use Illuminate\Auth\Events\Logout;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
+use Illuminate\Foundation\Console\AboutCommand;
 use Illuminate\Foundation\Http\Kernel;
 use Illuminate\Support\Facades\Context;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
 use RuntimeException;
+use Throwable;
 
 /**
  * El único punto de arranque del paquete.
@@ -49,8 +53,9 @@ class TraceServiceProvider extends ServiceProvider
 
         $this->app->singleton(Engine::class, fn (): Engine => match ($driver = $this->driver()) {
             'pgsql' => new PostgresEngine,
-            'mysql' => new MySqlEngine,
-            default => throw new RuntimeException("La trazabilidad corre en Postgres y en MySQL, no en «{$driver}»."),
+            // MariaDB es la misma pieza con el driver de Laravel que sea: con `mysql` el sabor solo se sabe al conectar.
+            'mysql', 'mariadb' => new MySqlEngine,
+            default => throw new RuntimeException("La trazabilidad corre en Postgres, en MySQL y en MariaDB, no en «{$driver}»."),
         });
     }
 
@@ -66,9 +71,16 @@ class TraceServiceProvider extends ServiceProvider
     public function boot(): void
     {
         // Cada motor trae sus migraciones: se cargan y se publican las del
-        // motor de la conexión de la actividad. En cualquier otro, ninguna.
-        if (in_array($driver = $this->driver(), ['pgsql', 'mysql'], true)) {
-            $migraciones = __DIR__.'/../database/migrations/'.$driver;
+        // motor de la conexión de la actividad. MariaDB usa las de MySQL. En
+        // cualquier otro, ninguna.
+        $carpeta = match ($this->driver()) {
+            'pgsql' => 'pgsql',
+            'mysql', 'mariadb' => 'mysql',
+            default => null,
+        };
+
+        if ($carpeta !== null) {
+            $migraciones = __DIR__.'/../database/migrations/'.$carpeta;
 
             $this->loadMigrationsFrom($migraciones);
             $this->publishes([$migraciones => database_path('migrations')], 'activity-migrations');
@@ -89,6 +101,51 @@ class TraceServiceProvider extends ServiceProvider
 
         $this->abrirLaTraza();
         $this->escuchar();
+        $this->acercaDe();
+    }
+
+    /**
+     * La sección del paquete en `php artisan about`: su versión y el servidor
+     * de la conexión de la actividad, con si el paquete lo acepta. El servidor
+     * se consulta solo si la sección se muestra. Si la protección está puesta
+     * no se dice aquí: en MySQL y en MariaDB la cuenta de la app no siempre ve
+     * los disparadores, y eso lo revisa `activity:doctor --owner`.
+     */
+    private function acercaDe(): void
+    {
+        AboutCommand::add('ZygmaTrace', fn (): array => [
+            'Versión' => InstalledVersions::isInstalled('zygma/trace')
+                ? (string) InstalledVersions::getPrettyVersion('zygma/trace')
+                : 'desconocida',
+            'Motor' => fn (): string => $this->servidor(),
+        ]);
+    }
+
+    /** El servidor de la conexión de la actividad y si el paquete lo acepta, como lo dice el doctor. */
+    private function servidor(): string
+    {
+        $driver = $this->driver();
+
+        if (! in_array($driver, ['pgsql', 'mysql', 'mariadb'], true)) {
+            return ($driver ?: 'sin driver').' · no soportado';
+        }
+
+        try {
+            $conexion = DB::connection(config('activity.connection') ?: null);
+            $version = $driver === 'pgsql'
+                ? (string) $conexion->selectOne('show server_version')->server_version
+                : (string) $conexion->selectOne('select version() as version')->version;
+        } catch (Throwable) {
+            return 'sin conexión';
+        }
+
+        [$nombre, $acepta] = match (true) {
+            $driver === 'pgsql' => ['Postgres', PostgresEngine::accepts($version)],
+            str_contains(strtolower($version), 'mariadb') => ['MariaDB', MySqlEngine::accepts($version)],
+            default => ['MySQL', MySqlEngine::accepts($version)],
+        };
+
+        return "{$nombre} {$version} · ".($acepta ? 'aceptado' : 'no aceptado');
     }
 
     /**

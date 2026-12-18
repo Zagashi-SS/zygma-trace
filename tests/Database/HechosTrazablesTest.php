@@ -16,6 +16,25 @@ use RuntimeException;
 /** Un evento de dominio trazable deja su hecho sin que quien lo emite conozca la actividad. */
 class HechosTrazablesTest extends AnfitrionTestCase
 {
+    /** @var list<string> */
+    private array $argvOriginal;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        // Fuera de una petición el canal sale del comando que corre.
+        $this->argvOriginal = $_SERVER['argv'];
+        $_SERVER['argv'] = ['artisan', 'contactos:importar'];
+    }
+
+    protected function tearDown(): void
+    {
+        $_SERVER['argv'] = $this->argvOriginal;
+
+        parent::tearDown();
+    }
+
     public function test_un_evento_trazable_deja_su_hecho_con_su_actor_y_su_sujeto(): void
     {
         $oscar = $this->usuario();
@@ -27,7 +46,16 @@ class HechosTrazablesTest extends AnfitrionTestCase
         $this->assertSame(HechoDePrueba::ContactsImported, $hecho->event);
         $this->assertSame([$oscar->id, 'Oscar Prueba'], [$hecho->user_id, $hecho->user_name]);
         $this->assertSame([$ana->getMorphClass(), (string) $ana->id], [$hecho->subject_type, $hecho->subject_id]);
-        $this->assertSame(['total' => 3], $hecho->context);
+        // En Postgres `jsonb` reordena las claves: se compara sin orden.
+        $this->assertEquals(['canal' => 'cli:contactos:importar', 'total' => 3], $hecho->context);
+    }
+
+    /** Lo que el evento dice de sí mismo le gana al canal: no se pierde en silencio. */
+    public function test_un_evento_con_su_propio_canal_lo_conserva(): void
+    {
+        event($this->importacion(null, null, ['canal' => 'whatsapp']));
+
+        $this->assertSame(['canal' => 'whatsapp'], Activity::sole()->context);
     }
 
     public function test_quien_se_dio_de_baja_sigue_siendo_quien_lo_hizo(): void
@@ -78,11 +106,13 @@ class HechosTrazablesTest extends AnfitrionTestCase
         $this->assertSame([null, null, null], [$hecho->user_id, $hecho->user_name, $hecho->subject_id]);
     }
 
-    private function importacion(?int $actor, ?Usuario $sujeto): Trazable
+    /** @param  array<string, mixed>  $contexto */
+    private function importacion(?int $actor, ?Usuario $sujeto, array $contexto = ['total' => 3]): Trazable
     {
-        return new class($actor, $sujeto) implements Trazable
+        return new class($actor, $sujeto, $contexto) implements Trazable
         {
-            public function __construct(private ?int $actor, private ?Usuario $sujeto) {}
+            /** @param  array<string, mixed>  $contexto */
+            public function __construct(private ?int $actor, private ?Usuario $sujeto, private array $contexto) {}
 
             public function activityKind(): ActivityKind
             {
@@ -96,7 +126,7 @@ class HechosTrazablesTest extends AnfitrionTestCase
 
             public function activityContext(): array
             {
-                return ['total' => 3];
+                return $this->contexto;
             }
 
             public function activitySubject(): ?Model

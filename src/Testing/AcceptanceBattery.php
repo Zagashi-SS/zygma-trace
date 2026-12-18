@@ -12,6 +12,7 @@ use Zygma\Trace\Engines\Engine;
 use Zygma\Trace\Enums\AccessActivity;
 use Zygma\Trace\Models\Activity;
 use Zygma\Trace\Models\Audit;
+use Zygma\Trace\Support\Channel;
 use Zygma\Trace\Support\SecretRedactor;
 use Zygma\Trace\Support\Trace;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -66,8 +67,8 @@ use Throwable;
  *   la cuenta dueña por otra conexión, que no ve lo que está sin confirmar.
  * - `audits` y `activity_log` en una misma base, y una conexión que entre a
  *   ella con la cuenta que migra, declarada en `ownerConnection()`. En
- *   Postgres puede ser la de la app si es la misma cuenta; en MySQL tiene que
- *   ser otra.
+ *   Postgres puede ser la de la app si es la misma cuenta; en MySQL y en
+ *   MariaDB tiene que ser otra.
  * - Si la suite entra con la cuenta que migra, que es como `RefreshDatabase`
  *   corre en las demás clases de un sistema con dos cuentas, una conexión con
  *   la de la app, declarada en `appConnection()`: la batería la abre y escribe
@@ -189,7 +190,7 @@ trait AcceptanceBattery
         $papelera = self::hasTrash($modelo);
         $antes = [];
 
-        $traza = $this->inWebRequest(function () use ($modelo, $cambio, $papelera, &$antes): void {
+        [$traza, $canal] = $this->inWebRequest(function () use ($modelo, $cambio, $papelera, &$antes): void {
             $this->batterySave($modelo);
             $antes = Arr::only($modelo->getAttributes(), array_keys($cambio));
             $modelo->update($cambio);
@@ -210,7 +211,7 @@ trait AcceptanceBattery
         foreach ($filas as $fila) {
             $tags = explode(',', (string) $fila->tags);
 
-            $this->assertContains('canal:web', $tags);
+            $this->assertContains('canal:'.$canal, $tags);
             $this->assertContains('traza:'.$traza, $tags);
             $this->assertNotContains('borrado:definitivo', $tags);
         }
@@ -323,6 +324,12 @@ trait AcceptanceBattery
         $this->assertStringNotContainsStringIgnoringCase('nadie@', (string) json_encode($fallo->getAttributes()));
 
         $this->assertEquals([$usuario->getAuthIdentifier(), $usuario->getAuthIdentifier()], [$entrada->user_id, $salida->user_id]);
+        // El canal de cada ruta, el que le dé el mapa del sistema o `web`.
+        $this->assertSame(
+            [Channel::of(Request::create('/_bateria/entrar', 'POST')), Channel::of(Request::create('/_bateria/entrar', 'POST')), Channel::of(Request::create('/_bateria/salir', 'POST'))],
+            [$fallo->context['canal'] ?? null, $entrada->context['canal'] ?? null, $salida->context['canal'] ?? null],
+            'Un hecho del acceso no lleva el canal de la ruta por la que entró.',
+        );
         $this->assertSame(64, strlen((string) $entrada->session_hash));
         $this->assertSame($entrada->session_hash, $salida->session_hash);
         $this->assertNotSame($entrada->trace_id, $salida->trace_id, 'Cada petición abre su propia traza.');
@@ -336,7 +343,7 @@ trait AcceptanceBattery
         $modelo = $this->auditedModel();
         $cambio = $this->auditedChange();
 
-        $traza = $this->inWebRequest(function () use ($modelo, $cambio): void {
+        [$traza] = $this->inWebRequest(function () use ($modelo, $cambio): void {
             $this->batterySave($modelo);
 
             // Estática: el job se serializa, y no debe llevarse la clase de prueba.
@@ -437,19 +444,25 @@ trait AcceptanceBattery
         }
     }
 
-    /** Corre algo dentro de una petición del grupo `web` y devuelve la traza que se le abrió. */
-    private function inWebRequest(Closure $hace): string
+    /**
+     * Corre algo dentro de una petición del grupo `web` y devuelve la traza
+     * que se le abrió y su canal: el que le dé el mapa del sistema a su ruta,
+     * o `web`.
+     *
+     * @return array{string, string}
+     */
+    private function inWebRequest(Closure $hace): array
     {
-        Route::middleware('web')->post('/_bateria/peticion', function () use ($hace): string {
+        Route::middleware('web')->post('/_bateria/peticion', function () use ($hace): array {
             $hace();
 
-            return (string) Trace::current();
+            return ['traza' => (string) Trace::current(), 'canal' => Channel::current()];
         });
 
-        $traza = (string) $this->post('/_bateria/peticion')->assertOk()->getContent();
-        $this->assertTrue(Str::isUuid($traza), 'La petición no abrió una traza: el grupo web no pasa por AssignTrace.');
+        ['traza' => $traza, 'canal' => $canal] = $this->post('/_bateria/peticion')->assertOk()->json();
+        $this->assertTrue(Str::isUuid((string) $traza), 'La petición no abrió una traza: el grupo web no pasa por AssignTrace.');
 
-        return $traza;
+        return [(string) $traza, (string) $canal];
     }
 
     private function batterySave(Model $modelo): Model
@@ -508,9 +521,9 @@ trait AcceptanceBattery
     /**
      * La conexión de la cuenta que migra. Es la que quita la protección y
      * vacía las cadenas, así que tiene que entrar a la base donde viven las
-     * dos, en el mismo servidor. La regla vigente en MySQL: esa cuenta y la
-     * de la app son dos, también en local. Se comprueba en cada uso, no solo
-     * al abrir.
+     * dos, en el mismo servidor. La regla vigente en MySQL y en MariaDB: esa
+     * cuenta y la de la app son dos, también en local. Se comprueba en cada
+     * uso, no solo al abrir.
      */
     private function batteryOwner(): Connection
     {
@@ -523,8 +536,9 @@ trait AcceptanceBattery
             if ($donde($duena) != $donde($app)) {
                 $this->fail("La conexión de ownerConnection() no entra a la base donde vive {$cadena->getTable()}: la batería pide las dos cadenas en una misma base, y la cuenta que migra esa base.");
             }
-            if ($app->getDriverName() === 'mysql' && $duena->getConfig('username') === $app->getConfig('username')) {
-                $this->fail('En MySQL la batería pide dos cuentas, la de la app y la que migra: si tu suite entra con la de la app, declara la otra en ownerConnection(); si entra con la que migra, declara la de la app en appConnection().');
+            // MariaDB es de la familia, con el driver `mysql` o con el `mariadb`.
+            if (in_array($app->getDriverName(), ['mysql', 'mariadb'], true) && $duena->getConfig('username') === $app->getConfig('username')) {
+                $this->fail('En MySQL y en MariaDB la batería pide dos cuentas, la de la app y la que migra: si tu suite entra con la de la app, declara la otra en ownerConnection(); si entra con la que migra, declara la de la app en appConnection().');
             }
             $this->assertBatteryDatabase($app);
         }

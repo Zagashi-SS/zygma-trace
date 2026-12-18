@@ -7,6 +7,9 @@ namespace Zygma\Trace\Tests\Database;
 use Zygma\Trace\Enums\AccessActivity;
 use Zygma\Trace\Models\Activity;
 use Illuminate\Auth\Events\PasswordReset;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 
 /**
@@ -31,7 +34,7 @@ class AccesosTest extends AnfitrionTestCase
         $this->assertStringContainsString('Chrome', (string) $acceso->user_agent);
         $this->assertSame(64, strlen((string) $acceso->session_hash));
         $this->assertTrue(Str::isUuid((string) $acceso->trace_id));
-        $this->assertNull($acceso->context);
+        $this->assertSame(['canal' => 'web'], $acceso->context);
     }
 
     public function test_el_nombre_sale_del_atributo_que_declare_el_anfitrion(): void
@@ -54,7 +57,7 @@ class AccesosTest extends AnfitrionTestCase
 
         $intento = Activity::sole();
         $this->assertSame(AccessActivity::LoginFailed, $intento->event);
-        $this->assertNull($intento->context);
+        $this->assertSame(['canal' => 'web'], $intento->context);
     }
 
     /** Un usuario sin arroba, o una contraseña escrita en el campo equivocado, no deja nada legible. */
@@ -64,8 +67,21 @@ class AccesosTest extends AnfitrionTestCase
         $this->post('/entrar', ['email' => 'a@'.str_repeat('x', 1000).'.test', 'password' => 'mal']);
 
         [$sinArroba, $largo] = Activity::query()->orderBy('id')->get()->all();
-        $this->assertSame(['identifier_hash' => hash('sha256', 'oscar-secreto')], $sinArroba->context);
+        // En Postgres `jsonb` reordena las claves: se compara sin orden.
+        $this->assertEquals(['canal' => 'web', 'identifier_hash' => hash('sha256', 'oscar-secreto')], $sinArroba->context);
         $this->assertSame(str_repeat('x', 255), $largo->context['identifier_domain']);
+    }
+
+    /** El canal de una ruta del anfitrión llega al hecho que dejó la petición. */
+    public function test_el_hecho_lleva_el_canal_de_la_ruta_por_la_que_entro(): void
+    {
+        $oscar = $this->usuario();
+        config(['activity.channels' => ['api/*' => 'app']]);
+        Route::middleware('web')->post('/api/entrar', fn (Request $peticion): string => Auth::attempt($peticion->only('email', 'password')) ? 'dentro' : 'fuera');
+
+        $this->post('/api/entrar', ['email' => $oscar->email, 'password' => 'password'])->assertContent('dentro');
+
+        $this->assertSame(['canal' => 'app'], Activity::sole()->context);
     }
 
     public function test_restablecer_la_contrasena_deja_su_hecho(): void
