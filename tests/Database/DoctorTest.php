@@ -414,7 +414,7 @@ class DoctorTest extends DatabaseTestCase
         $this->soloEn('mysql');
 
         // Medido: en MySQL la app no ve ninguno, y quien migra ve los de las dos cadenas y el de la tabla de candados.
-        // En MariaDB depende de la versión: la 10.11.14 no le muestra ninguno a la app, y la 10.11.20 los cinco, sin TRIGGER.
+        // En MariaDB depende de la versión: la 10.11.14 no le muestra ninguno a la app, y la 10.11.20, la 11.4 y la 11.8 los cinco, sin TRIGGER.
         // La tabla de rechazos no la ve en ninguna: el doctor decide por el permiso.
         $ve = fn (string $conexion): int => count(DB::connection($conexion)->select('select trigger_name from information_schema.triggers where trigger_schema = database()'));
         $this->assertContains($ve('prueba'), self::enMariaDb() ? [0, 5] : [0]);

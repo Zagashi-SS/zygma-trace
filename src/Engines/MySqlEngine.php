@@ -17,8 +17,8 @@ use InvalidArgumentException;
 use RuntimeException;
 
 /**
- * MySQL 8.4 y MariaDB 10.11, con el mismo SQL. Cada decisión de esta pieza
- * está medida contra un servidor MySQL de verdad, con dos procesos y con
+ * MySQL 8.4 y MariaDB 10.11, 11.4 y 11.8, con el mismo SQL. Cada decisión de
+ * esta pieza está medida contra un servidor MySQL de verdad, con dos procesos y con
  * cuentas restringidas: ver `docs/plan.md`, sección 4. En MariaDB la mide la
  * misma suite con base de datos.
  *
@@ -276,7 +276,7 @@ final class MySqlEngine implements Engine
 
         // Con una versión que no sirve no se revisa más: puede no entender las consultas que siguen.
         if (! self::accepts($version)) {
-            return [Finding::failure("El servidor es {$version} y el paquete solo está medido en MySQL 8.4 y en MariaDB 10.11. Usa un servidor MySQL 8.4 o MariaDB 10.11.")];
+            return [Finding::failure("El servidor es {$version} y el paquete solo está medido en MySQL 8.4 y en MariaDB 10.11, 11.4 y 11.8. Usa una de esas versiones.")];
         }
 
         $mariaDb = self::isMariaDb($version);
@@ -492,11 +492,12 @@ final class MySqlEngine implements Engine
 
     /**
      * Si el paquete corre en un servidor con esa versión, como la da
-     * `select version()`: MySQL 8.4, o MariaDB 10.11, que lo dice en la versión.
+     * `select version()`: MySQL 8.4, o MariaDB 10.11, 11.4 y 11.8, que lo dicen
+     * en la versión.
      */
     public static function accepts(string $version): bool
     {
-        return preg_match(self::isMariaDb($version) ? '/^10\.11\.\d+/' : '/^8\.4\.\d+/', $version) === 1;
+        return preg_match(self::isMariaDb($version) ? '/^(10\.11|11\.4|11\.8)\.\d+/' : '/^8\.4\.\d+/', $version) === 1;
     }
 
     /**
@@ -630,7 +631,7 @@ final class MySqlEngine implements Engine
                 : new Finding(self::GTID_ON, 'enforce_gtid_consistency está encendido: los disparadores rechazan, pero no pueden anotar el intento en '.self::REJECTIONS.', y de cada uno queda solo un contador que nadie de la app puede leer. Para tener esa anotación el servidor tiene que correr sin GTID.'),
         ];
 
-        // Solo existe en MariaDB, y no en todas las 10.11: sin la variable no hay nada que revisar.
+        // Solo existe en MariaDB, y no en todas las 10.11: sin la variable no hay nada que revisar. La 11.8 la trae encendida.
         // La de la sesión, que es la que usa la app: nace de la global, pero una conexión puede cambiarla.
         $instantanea = $this->variable($app, 'innodb_snapshot_isolation');
 

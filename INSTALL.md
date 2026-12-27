@@ -1,20 +1,20 @@
 # Instalar ZygmaTrace
 
-Una sola guía para Postgres y MySQL. Lo que es de un solo motor va dentro de su
-paso, bajo un apartado «En Postgres» o «En MySQL»: haz el de tu motor y salta el
-otro. En MariaDB haz los de MySQL, con lo que cambia según
-[En MariaDB](#en-mariadb), antes del paso 1.
+Una sola guía para Postgres, MySQL y MariaDB. Lo que es de un solo motor va
+dentro de su paso, bajo un apartado con su nombre: haz el de tu motor y salta
+los otros. En MariaDB haz los de MySQL, salvo en el paso que traiga el suyo, y
+lee [En MariaDB](#en-mariadb) antes del paso 1.
 
 Esta guía se ejecuta. Antes de cada versión, cada bloque `bash` corre tal cual
-y en este orden sobre un sistema recién creado, en los dos motores, y cada paso
-se comprueba al terminar. Un paso que sobra o que falta pone esa prueba en rojo.
+y en este orden sobre un sistema recién creado, en Postgres 16, en MySQL 8.4 y
+en MariaDB 11.4, y cada paso se comprueba al terminar. Un paso que sobra o que falta pone esa prueba en rojo.
 Ese sistema es un boilerplate de Laravel con sus módulos en `app/Modules`: donde
 la guía dice «el boilerplate», o nombra una ruta como
 `app/Modules/Access/Models/User.php`, en tu sistema va lo que haga sus veces.
 
 **Requisitos:** PHP 8.5 y Laravel 13, sobre Postgres 16 o posterior, MySQL 8.4
-o MariaDB 10.11. `owen-it/laravel-auditing` 14, que Composer trae con el
-paquete. Un worker de cola y el cron de `schedule:run`.
+o MariaDB 10.11, 11.4 u 11.8. `owen-it/laravel-auditing` 14, que Composer trae
+con el paquete. Un worker de cola y el cron de `schedule:run`.
 
 **Para qué sistema es.** Para uno nuevo, sin auditoría que conservar. Si tu
 tabla `audits` ya tiene filas que importan, lee antes
@@ -39,33 +39,34 @@ suya se detiene sin hacer nada: por eso cada una aparece como `${VARIABLE:?}`.
 
 ## En MariaDB
 
-En MariaDB 10.11 haz los apartados «En MySQL» de cada paso, salvo lo que dice
-esta sección. Es la misma pieza del paquete y las mismas migraciones, con el
-driver `mysql` de Laravel, que es el que trae un sistema que nació en MySQL, o
-con el driver `mariadb`: las tablas salen iguales con los dos. Esta guía no se
-ejecuta sobre MariaDB antes de cada versión, porque el sistema de prueba no la
-trae. Lo que dice esta sección está medido con las pruebas del paquete contra
-un servidor 10.11, y aparte contra uno configurado como uno de producción: el
-binlog apagado, `utf8mb4_general_ci` y la zona fija en `+00:00`.
+MariaDB 10.11, 11.4 y 11.8 usan la misma pieza del paquete que MySQL y las
+mismas migraciones, con el driver `mysql` de Laravel, que es el que trae un
+sistema que nació en MySQL, o con el driver `mariadb`: las tablas salen iguales
+con los dos. La guía se ejecuta en la 11.4. En las tres versiones, lo que dice
+esta sección está medido con las pruebas del paquete y contra un servidor
+configurado como uno de producción: el binlog apagado, `utf8mb4_general_ci` y la
+zona fija en `+00:00`.
 
-El cliente se llama `mariadb` y el de los respaldos, `mariadb-dump`. En la
-imagen oficial `mariadb:10.11.14`, `mysql` y `mysqldump` son enlaces a ellos
-(medido), así que los bloques de los pasos 7 y 12 corren tal cual donde el
-cliente de la 10.11 los trae. Si en tu servidor no están, cambia `mysql` por
-`mariadb` en esos bloques.
+**Antes de empezar, en la 11.8, apaga `innodb_snapshot_isolation`.** La 10.11 y
+la 11.4 lo traen apagado; la 11.8, encendido, y así el diagnóstico del paso 11
+da una falla. Quien administra el servidor pone
+`innodb_snapshot_isolation = OFF` en la sección `[mariadbd]` de su archivo de
+opciones, que es lo que sobrevive a un reinicio. Para no reiniciar, lo pone
+además con `SET GLOBAL innodb_snapshot_isolation = OFF`, que vale para las
+sesiones que se abran después. Tampoco lo debe encender la conexión de la app.
+En DDEV el archivo es uno `.cnf` tuyo en `.ddev/mysql/`, con la sección y esa
+línea, y lo lee en el siguiente `ddev restart` (medido).
 
-**El binlog, en el paso 6.** MariaDB lo trae apagado, y así la cuenta que migra
-crea las tablas y sus disparadores sin `SUPER` y con
-`log_bin_trust_function_creators` en 0: el paso no pide nada. Con el binlog
-encendido el ajuste hace falta, como en MySQL, pero no corras ese bloque:
-MariaDB no tiene `SET PERSIST` y lo rechaza (error 1064). Quien administra el
-servidor, con `SUPER` o `BINLOG ADMIN`, pone
-`log_bin_trust_function_creators = 1` en la sección `[mariadbd]` de su archivo
-de opciones, que es lo que sobrevive a un reinicio, y para no reiniciar lo pone
-además con `SET GLOBAL log_bin_trust_function_creators = 1`, que se pierde en
-el siguiente arranque. La cuenta que migra no puede ponerlo (error 1227). Sin
-el ajuste, la migración se detiene con el mensaje del paquete antes de crear su
-primera tabla y no deja ninguna a medias.
+Encendido, un alta dentro de una transacción de negocio falla con el error 1020
+si otra sesión encadenó después de que esa transacción empezó a leer. Con dos
+procesos de 500 altas cada uno, dentro de una transacción, se perdieron entre 68
+y 499 de las 1000, según la máquina; sueltas, pasaron todas. La cadena queda
+íntegra, pero la operación de negocio se revierte.
+
+**El cliente se llama `mariadb`** y el de los respaldos, `mariadb-dump`. Las
+imágenes oficiales de la 10.11 traen también `mysql` y `mysqldump`; las de la
+11.4 y la 11.8, no (medido). Si en tu terminal no están, cambia `mysql` por
+`mariadb` en los bloques de los pasos 7 y 12.
 
 **No hay GTID al estilo de MySQL.** Con el binlog encendido, MariaDB pone su
 propio GTID a cada transacción, sin `enforce_gtid_consistency`, y los
@@ -89,17 +90,9 @@ tres diferencias medidas:
 
 **El diagnóstico, en el paso 11.** Corre con `--owner=migra`, como en MySQL. Si
 la cuenta de la app ve los disparadores de sus tablas sin el permiso `TRIGGER`
-depende de la versión de MariaDB: medido, la 10.11.14 no se los muestra y la
-10.11.20 sí. La tabla de rechazos no la ve en ninguna, y el diagnóstico no se
+depende de la versión de MariaDB: medido, la 10.11.14 no se los muestra, y la
+10.11.20, la 11.4.14 y la 11.8.10 sí. La tabla de rechazos no la ve en ninguna, y el diagnóstico no se
 fía de esa vista: decide por el permiso.
-
-**`innodb_snapshot_isolation` apagado.** Así viene en la 10.11. Encendido, un
-alta dentro de una transacción de negocio falla con el error 1020 cada vez que
-otra sesión encadenó después de que esa transacción empezó a leer: con dos
-procesos de 500 altas cada uno, dentro de una transacción, se perdieron 499
-de las 1000; sueltas, pasaron todas. La cadena queda íntegra, pero la
-operación de negocio se revierte. El diagnóstico lo da por falla. Ni el
-servidor ni la conexión de la app lo deben encender.
 
 **Los respaldos.** `mariadb-dump --single-transaction --triggers --routines`
 con la cuenta que migra vuelca los disparadores. Restaurado con esa cuenta en
@@ -109,8 +102,8 @@ le falta `TRIGGER`). Los permisos de la app no viajan en el volcado: en una
 base restaurada se dan otra vez, como en el paso 7.
 
 **La colación y la zona horaria de la sesión no cambian el hash.** Medido con
-las tablas en `utf8mb4_general_ci` y en `utf8mb4_unicode_ci`, el servidor fijo
-en `+00:00`, la app en `America/Mexico_City` y filas escritas y verificadas con
+las tablas en `utf8mb4_general_ci`, en `utf8mb4_unicode_ci` y, en la 11.4 y la
+11.8, en `utf8mb4_uca1400_ai_ci`, el servidor fijo en `+00:00`, la app en `America/Mexico_City` y filas escritas y verificadas con
 otras zonas de sesión. La zona de la app sí lo cambia: la fecha de cada
 registro de auditoría entra al hash con el desfase de `APP_TIMEZONE`. Con la
 primera fila escrita, esa zona ya no cambia, o lo guardado deja de verificar.
@@ -226,10 +219,30 @@ mysql --host="${DB_HOST:?}" --port="${DB_PORT:?}" --user="${TRAZA_ADMIN_USUARIO:
     --execute='SET PERSIST log_bin_trust_function_creators = 1'
 ```
 
-Con el binlog apagado no hace falta, y tampoco estorba. En MariaDB este bloque
-no sirve: lee [En MariaDB](#en-mariadb).
+Con el binlog apagado no hace falta, y tampoco estorba.
 
-### En los dos motores
+### En MariaDB
+
+MariaDB trae el binlog apagado, y así la cuenta que migra crea los disparadores
+sin más permisos: sigue con `migrate`. Con el binlog encendido hace falta el
+mismo ajuste que en MySQL, y sin él la migración se detiene antes de crear una
+tabla. MariaDB no tiene `SET PERSIST` (error 1064), así que quien administra el
+servidor lo pone dos veces: en el servidor que ya corre, con el permiso
+`BINLOG ADMIN`, y en su archivo de opciones, porque lo primero se pierde al
+reiniciar. En la 10.11 basta también con `SUPER`; en la 11.4 y la 11.8, no
+(error 1227, medido).
+
+```bash
+mariadb --host="${DB_HOST:?}" --port="${DB_PORT:?}" --user="${TRAZA_ADMIN_USUARIO:?}" --password="${TRAZA_ADMIN_CLAVE:?}" \
+    --execute='SET GLOBAL log_bin_trust_function_creators = 1'
+```
+
+En el archivo de opciones va `log_bin_trust_function_creators = 1`, en la
+sección `[mariadbd]`. En DDEV ese archivo es uno `.cnf` tuyo en `.ddev/mysql/`,
+y lo lee en el siguiente `ddev restart`. Ponlo antes del paso 7, que reinicia:
+sin él, la migración del paso 12 se detiene.
+
+### En todos los motores
 
 ```bash
 php artisan migrate
@@ -297,7 +310,7 @@ app no puede leer una tabla nueva hasta que recibe sus permisos. Si tu sistema
 tiene una cadena propia, pon antes su tabla junto a `audits` y `activity_log`:
 sin eso recibe los permisos de una tabla cualquiera, y el diagnóstico falla.
 
-### En los dos motores
+### En todos los motores
 
 La app pasa a entrar con su cuenta, y la que migra queda en dos variables
 nuevas:
@@ -382,10 +395,10 @@ nueva.
 En DDEV son las de `web_environment`, y más de un archivo puede definirlas: DDEV
 aplica `.ddev/config.yaml` y después cada `.ddev/config.*.yaml`, o `.yml`, en
 orden alfabético, y de cada variable vale la última definición. El boilerplate en
-Postgres las trae en `config.yaml`. En MySQL las trae en `config.mysql.yaml`, y
-ahí lo que pongas en `config.yaml` no cambia nada. Este bloque deja las cuatro
-en el último archivo que define alguna, que es el que gana; en un sistema sin
-DDEV no hace nada.
+Postgres las trae en `config.yaml`. En MySQL las trae en `config.mysql.yaml` y en
+MariaDB en `config.mariadb.yaml`, y ahí lo que pongas en `config.yaml` no cambia
+nada. Este bloque deja las cuatro en el último archivo que define alguna, que es
+el que gana; en un sistema sin DDEV no hace nada.
 
 ```bash
 if [ -d .ddev ]; then
@@ -752,7 +765,7 @@ vuelve a crear con el mismo nombre, la app la sigue leyendo, y sobre `audits` y
 done | "${en_pruebas[@]}"
 ```
 
-### En los dos motores
+### En todos los motores
 
 En MySQL, repite el bloque de permisos cuando una migración cree una tabla
 nueva: la app no la lee hasta entonces. En Postgres no hace falta. Y corre la
