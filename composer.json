@@ -14,11 +14,13 @@
         "fakerphp/faker": "^1.23",
         "laravel/pint": "^1.0",
         "orchestra/testbench": "^11.0",
-        "phpunit/phpunit": "^12.0"
+        "phpunit/phpunit": "^12.0",
+        "spatie/laravel-permission": "^8.2"
     },
     "suggest": {
         "fakerphp/faker": "Para usar Activity::factory() en las pruebas del sistema.",
-        "phpunit/phpunit": "Para correr la batería de aceptación (Testing\\AcceptanceBattery) en las pruebas del sistema."
+        "phpunit/phpunit": "Para correr la batería de aceptación (Testing\\AcceptanceBattery) en las pruebas del sistema.",
+        "spatie/laravel-permission": "Desde la 8.2, y con events_enabled en true, cada cambio de rol y de permiso queda en la auditoría."
     },
     "autoload": {
         "psr-4": {

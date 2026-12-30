@@ -9,7 +9,6 @@ use Zygma\Trace\Models\Audit;
 use Zygma\Trace\Support\CreatedTables;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Events\MigrationEnded;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
@@ -50,6 +49,32 @@ class MigracionesTest extends DatabaseTestCase
             $this->assertSame('editable, como antes', $dueno->table('audits')->value('event'));
             $this->assertFalse($dueno->getSchemaBuilder()->hasTable('activity_log'), 'La que sí creó la migración se va con ella.');
         }));
+    }
+
+    /**
+     * Otro paquete de registro, como el de Spatie, también llama `activity_log`
+     * a su tabla. Dar la migración por hecha dejaría al paquete escribiendo en
+     * una tabla ajena, y en MySQL, además, a la tabla ajena sin poder editarse.
+     */
+    public function test_una_activity_log_de_otro_paquete_detiene_la_migracion_y_queda_como_estaba(): void
+    {
+        $this->vaciarLaBase();
+
+        $this->comoDueno(function (Connection $dueno): void {
+            $this->activityLogDeSpatie($dueno);
+
+            $error = $this->error(fn () => $this->artisan('migrate')->run());
+
+            $this->assertStringContainsString('«activity_log» ya existe y es de otro paquete', (string) $error?->getMessage());
+            $this->assertSame([], $this->disparadores($dueno, 'activity_log'));
+            $this->assertNull($this->rechazo($dueno, "UPDATE activity_log SET description = 'editable, como antes'"));
+
+            // Con la tabla ajena fuera del camino, la misma migración sigue donde se quedó.
+            $dueno->getSchemaBuilder()->rename('activity_log', 'registro_de_spatie');
+            $this->assertSame(0, $this->artisan('migrate')->run());
+            $this->assertTrue($dueno->getSchemaBuilder()->hasColumn('activity_log', 'occurred_at'));
+            $this->assertSame('editable, como antes', $dueno->table('registro_de_spatie')->value('description'));
+        });
     }
 
     public function test_la_auditoria_se_crea_y_se_protege_en_la_tabla_que_declara_owen_it(): void
@@ -299,53 +324,6 @@ class MigracionesTest extends DatabaseTestCase
         sort($disparadores);
 
         return $disparadores;
-    }
-
-    /**
-     * La `audits` que crea owen-it, sin `hash`, con cuatro registros de antes,
-     * huecos en sus `id` y columnas en NULL y vacías.
-     */
-    private function auditsDeOwenItConHistoria(Connection $dueno): void
-    {
-        $dueno->getSchemaBuilder()->create('audits', function (Blueprint $tabla): void {
-            $tabla->bigIncrements('id');
-            $tabla->string('user_type')->nullable();
-            $tabla->unsignedBigInteger('user_id')->nullable();
-            $tabla->string('event');
-            $tabla->morphs('auditable');
-            $tabla->text('old_values')->nullable();
-            $tabla->text('new_values')->nullable();
-            $tabla->text('url')->nullable();
-            $tabla->ipAddress('ip_address')->nullable();
-            $tabla->string('user_agent', 1023)->nullable();
-            $tabla->string('tags')->nullable();
-            $tabla->timestamps();
-            $tabla->index(['user_id', 'user_type']);
-        });
-
-        $una = [
-            'user_type' => 'App\\Models\\User',
-            'user_id' => 7,
-            'event' => 'updated',
-            'auditable_type' => 'App\\Models\\Contact',
-            'old_values' => '{"name":"Pepe"}',
-            'new_values' => '{"name":"José","nota":"con \\"comillas\\""}',
-            'url' => 'https://ejemplo.test/contactos',
-            'ip_address' => '127.0.0.1',
-            'user_agent' => 'Mozilla/5.0 (X11; Linux x86_64)',
-            'tags' => null,
-        ];
-
-        foreach ([
-            5 => ['created_at' => '2026-03-01 10:00:00'],
-            9 => ['created_at' => '2026-03-01 10:00:00', 'tags' => 'canal:web'],
-            12 => ['created_at' => '2026-07-15 23:30:05', 'user_agent' => '', 'old_values' => '[]'],
-            // Lo que deja un comando: sin usuario, sin petición y sin valores de antes.
-            14 => ['created_at' => '2026-11-01 01:30:00', 'user_type' => null, 'user_id' => null, 'event' => 'created', 'old_values' => null, 'url' => null, 'ip_address' => null, 'user_agent' => null],
-        ] as $id => $propio) {
-            $fila = ['id' => $id, 'auditable_id' => 40 + $id, ...$una, ...$propio];
-            $dueno->table('audits')->insert([...$fila, 'updated_at' => $fila['created_at']]);
-        }
     }
 
     /**

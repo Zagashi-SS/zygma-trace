@@ -9,6 +9,7 @@ use Zygma\Trace\Support\SecretRedactor;
 use Zygma\Trace\Support\Trace;
 use Zygma\Trace\Tests\Support\Cliente;
 use Illuminate\Support\Facades\Context;
+use PHPUnit\Framework\Attributes\TestWith;
 
 /**
  * Lo que deja en `audits` un modelo auditado desde la consola, y lo que el
@@ -36,6 +37,20 @@ class AuditoriaDelModeloTest extends AnfitrionTestCase
         $_SERVER['argv'] = $this->argvOriginal;
 
         parent::tearDown();
+    }
+
+    /** Sin eso, quien manda la petición decide si su cambio deja rastro. */
+    #[TestWith(['largo'])]
+    #[TestWith(['ilegible'])]
+    public function test_lo_que_diga_el_navegador_no_impide_el_registro(string $caso): void
+    {
+        [$manda, $queda] = ['largo' => [str_repeat('ñ', 5000), str_repeat('ñ', 1023)], 'ilegible' => ["Navegador \xff\xfe 1", 'Navegador ?? 1']][$caso];
+        request()->headers->set('User-Agent', $manda);
+
+        Cliente::create(['nombre' => 'Pepe']);
+
+        $this->assertSame($queda, Audit::query()->sole()->user_agent);
+        $this->assertNull(Audit::verifyChain()['broken']);
     }
 
     public function test_crear_actualizar_eliminar_y_restaurar_dejan_una_fila_por_cambio(): void
@@ -84,5 +99,23 @@ class AuditoriaDelModeloTest extends AnfitrionTestCase
 
         // Lo vacío se queda vacío: no se inventa un secreto donde no lo había.
         $this->assertSame(['', ''], [SecretRedactor::redact(null), SecretRedactor::redact('')]);
+    }
+
+    /**
+     * `audit.threshold` de owen-it borra los registros que pasan del límite. La
+     * base lo rechaza, y como el cambio va en la misma transacción, tampoco
+     * queda: el modelo ya no se puede guardar. Por eso `activity:survey` y el
+     * doctor lo dan por falla.
+     */
+    public function test_con_un_limite_de_historial_el_modelo_deja_de_poder_guardarse(): void
+    {
+        $cliente = Cliente::create(['nombre' => 'Pepe']);
+        config(['audit.threshold' => 1]);
+
+        $error = $this->error(fn () => $cliente->update(['nombre' => 'José']));
+
+        $this->assertMatchesRegularExpression('/no se modifica|command denied/', (string) $error?->getMessage());
+        $this->assertSame('Pepe', $cliente->fresh()?->nombre);
+        $this->assertSame(1, Audit::query()->count());
     }
 }

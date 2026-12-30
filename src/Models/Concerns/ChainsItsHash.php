@@ -26,35 +26,41 @@ use RuntimeException;
  */
 trait ChainsItsHash
 {
+    /** Cuántas filas se traen cada vez al verificar. */
+    private const int VERIFY_PAGE = 1000;
+
     /** El hash de esta fila a partir de su contenido y del eslabón anterior. */
     abstract public function computeHash(?string $previous): string;
 
-    public static function bootChainsItsHash(): void
-    {
-        static::creating(function (self $model): void {
-            // Los timestamps se ponen después de este evento y el hash incluye
-            // la fecha: se fija aquí o la verificación no cuadraría.
-            if ($model->usesTimestamps()) {
-                $model->setAttribute('created_at', $model->getAttribute('created_at') ?? now());
-                $model->setAttribute('updated_at', $model->getAttribute('updated_at') ?? $model->getAttribute('created_at'));
-            }
-
-            $previous = app(Engine::class)->previousHash($model);
-
-            $model->previous_hash = $previous;
-            $model->hash = $model->computeHash($previous);
-        });
-    }
-
     /**
-     * El alta va en su propia transacción: el candado de `creating` dura hasta
-     * el commit, así que la siguiente fila espera a que esta exista.
+     * El alta va en su propia transacción: el candado del eslabón anterior dura
+     * hasta el commit, así que la siguiente fila espera a que esta exista.
+     *
+     * El eslabón se pone aquí y no en el evento `creating`: con los eventos
+     * apagados, como en un seeder con `WithoutModelEvents`, la fila entraba sin
+     * hash y la cadena quedaba rota desde ahí.
      *
      * @param  Builder<static>  $query
      */
     protected function performInsert(Builder $query): bool
     {
-        return $this->getConnection()->transaction(fn (): bool => parent::performInsert($query));
+        return $this->getConnection()->transaction(function () use ($query): bool {
+            // Laravel pone el id después, y el hash de un hecho lo incluye.
+            if ($this->usesUniqueIds()) {
+                $this->setUniqueIds();
+            }
+
+            // También los timestamps: sin fijar aquí la fecha, la verificación no cuadraría.
+            if ($this->usesTimestamps()) {
+                $this->setAttribute('created_at', $this->getAttribute('created_at') ?? now());
+                $this->setAttribute('updated_at', $this->getAttribute('updated_at') ?? $this->getAttribute('created_at'));
+            }
+
+            $this->previous_hash = app(Engine::class)->previousHash($this);
+            $this->hash = $this->computeHash($this->previous_hash);
+
+            return parent::performInsert($query);
+        });
     }
 
     /**
@@ -66,9 +72,9 @@ trait ChainsItsHash
     {
         $previous = null;
         $revisados = 0;
-        $consulta = static::query();
 
-        foreach ($consulta->orderBy($consulta->getModel()->getKeyName())->cursor() as $fila) {
+        // Por partes y no con `cursor()`: PDO trae de una vez la respuesta entera, y la cadena no deja de crecer.
+        foreach (static::query()->lazyById(self::VERIFY_PAGE) as $fila) {
             if ($fila->hash !== $fila->computeHash($previous) || $fila->previous_hash !== $previous) {
                 return ['checked' => $revisados, 'broken' => $fila, 'head' => $previous];
             }

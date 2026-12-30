@@ -16,6 +16,7 @@ use Zygma\Trace\Tests\TestCase;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
@@ -322,6 +323,68 @@ abstract class DatabaseTestCase extends TestCase
         $this->raiz()->unprepared("GRANT SELECT, INSERT ON {$base}.{$auditoria} TO {$app}");
         $this->raiz()->unprepared("GRANT SELECT, INSERT ON {$base}.activity_log TO {$app}");
         $this->raiz()->unprepared("GRANT SELECT, UPDATE ON {$base}.activity_chain_locks TO {$app}");
+    }
+
+    /**
+     * La `audits` que crea owen-it, sin `hash`, con cuatro registros de antes,
+     * huecos en sus `id` y columnas en NULL y vacías.
+     */
+    protected function auditsDeOwenItConHistoria(Connection $dueno): void
+    {
+        $dueno->getSchemaBuilder()->create('audits', function (Blueprint $tabla): void {
+            $tabla->bigIncrements('id');
+            $tabla->string('user_type')->nullable();
+            $tabla->unsignedBigInteger('user_id')->nullable();
+            $tabla->string('event');
+            $tabla->morphs('auditable');
+            $tabla->text('old_values')->nullable();
+            $tabla->text('new_values')->nullable();
+            $tabla->text('url')->nullable();
+            $tabla->ipAddress('ip_address')->nullable();
+            $tabla->string('user_agent', 1023)->nullable();
+            $tabla->string('tags')->nullable();
+            $tabla->timestamps();
+            $tabla->index(['user_id', 'user_type']);
+        });
+
+        $una = [
+            'user_type' => 'App\\Models\\User',
+            'user_id' => 7,
+            'event' => 'updated',
+            'auditable_type' => 'App\\Models\\Contact',
+            'old_values' => '{"name":"Pepe"}',
+            'new_values' => '{"name":"José","nota":"con \\"comillas\\""}',
+            'url' => 'https://ejemplo.test/contactos',
+            'ip_address' => '127.0.0.1',
+            'user_agent' => 'Mozilla/5.0 (X11; Linux x86_64)',
+            'tags' => null,
+        ];
+
+        foreach ([
+            5 => ['created_at' => '2026-03-01 10:00:00'],
+            9 => ['created_at' => '2026-03-01 10:00:00', 'tags' => 'canal:web'],
+            12 => ['created_at' => '2026-07-15 23:30:05', 'user_agent' => '', 'old_values' => '[]'],
+            // Lo que deja un comando: sin usuario, sin petición y sin valores de antes.
+            14 => ['created_at' => '2026-11-01 01:30:00', 'user_type' => null, 'user_id' => null, 'event' => 'created', 'old_values' => null, 'url' => null, 'ip_address' => null, 'user_agent' => null],
+        ] as $id => $propio) {
+            $fila = ['id' => $id, 'auditable_id' => 40 + $id, ...$una, ...$propio];
+            $dueno->table('audits')->insert([...$fila, 'updated_at' => $fila['created_at']]);
+        }
+    }
+
+    /** La `activity_log` que crea spatie/laravel-activitylog, con un registro. */
+    protected function activityLogDeSpatie(Connection $dueno): void
+    {
+        $dueno->getSchemaBuilder()->create('activity_log', function (Blueprint $tabla): void {
+            $tabla->bigIncrements('id');
+            $tabla->string('log_name')->nullable()->index();
+            $tabla->text('description');
+            $tabla->nullableMorphs('subject', 'subject');
+            $tabla->nullableMorphs('causer', 'causer');
+            $tabla->json('properties')->nullable();
+            $tabla->timestamps();
+        });
+        $dueno->table('activity_log')->insert(['log_name' => 'default', 'description' => 'updated', 'created_at' => '2026-03-01 10:00:00']);
     }
 
     /** Permisos de la app sobre una tabla del anfitrión. En Postgres no hacen falta: la app es el dueño. */

@@ -16,10 +16,10 @@ la guía dice «el boilerplate», o nombra una ruta como
 o MariaDB 10.11, 11.4 u 11.8. `owen-it/laravel-auditing` 14, que Composer trae
 con el paquete. Un worker de cola y el cron de `schedule:run`.
 
-**Para qué sistema es.** Para uno nuevo, sin auditoría que conservar. Si tu
-tabla `audits` ya tiene filas que importan, lee antes
-[Si `audits` ya tiene filas](#si-audits-ya-tiene-filas): esta guía la borra en
-el paso 4.
+**Para qué sistema es.** Para uno sin auditoría que conservar. El paso 1 lo
+revisa. Si tu tabla `audits` ya tiene filas que importan, lee antes
+[Si `audits` ya tiene filas](#si-audits-ya-tiene-filas): el paso 4 se niega a
+borrarla mientras las tenga.
 
 ## Lo que pones tú
 
@@ -135,6 +135,26 @@ con los valores por defecto del paquete, y el registro nace apagado.
 `php artisan about --only=ZygmaTrace` lo confirma: dice la versión del paquete y
 si acepta el servidor de tu base.
 
+Antes de seguir, reconoce el sistema. El comando solo lee: dice qué historial
+ya hay, qué modelos se registran y qué impide instalar.
+
+```bash
+php artisan activity:survey
+```
+
+Con «Bloqueos: 0.» sigue con el paso 2. Un `BLOQUEO` se resuelve antes, y cada
+uno dice cómo: una `activity_log` de otro paquete, usuarios con id de texto o un
+servidor que el paquete no acepta. Un `DECIDE` no detiene la guía, pero dos se
+deciden ahora, porque después de la primera fila ya no se pueden corregir:
+
+- **La historia que ya hay.** Si `audits` tiene filas que importan, sigue
+  [Si `audits` ya tiene filas](#si-audits-ya-tiene-filas) en lugar del paso 4.
+- **El alias de cada modelo.** Cada registro guarda el nombre de la clase y la
+  cadena lo sella. Con un alias en `Relation::morphMap()`, la clase puede
+  cambiar de carpeta sin dejar atrás su historia. Un modelo que ya tiene filas
+  se queda como está, y si un día se muda, su alias es el nombre viejo de la
+  clase.
+
 ## 2. Publicar la configuración
 
 ```bash
@@ -168,6 +188,18 @@ sed -i -E \
 El comando sirve para un `config/audit.php` como lo publica owen-it. Si el tuyo
 ya cambió, deja las tres claves a mano.
 
+Si el sistema usa `spatie/laravel-permission`, enciende también sus eventos. Con
+ellos queda en la auditoría quién le dio o le quitó a quién un rol o un permiso;
+vienen apagados. Hace falta la versión 8.2 o posterior: antes, `syncPermissions`
+quita permisos sin avisar.
+
+```bash
+test ! -f config/permission.php || sed -i -E 's|(.events_enabled. => ).*|\1true,|' config/permission.php
+```
+
+Si nunca publicaste esa configuración, el comando no hace nada: publícala antes
+con `php artisan vendor:publish --tag=permission-config`.
+
 ## 4. Quitar la tabla `audits` que ya traía el sistema
 
 La migración del paquete crea `audits` con las columnas de la cadena y sus
@@ -178,14 +210,17 @@ paquete: la tabla, la anotación de que su migración corrió y la migración.
 
 ```bash
 php artisan tinker --execute '
+    Illuminate\Support\Facades\Schema::hasTable("audits")
+        && Illuminate\Support\Facades\DB::table("audits")->exists()
+        && throw new RuntimeException("audits tiene filas: este paso no la borra. Sigue «Si audits ya tiene filas», al final de la guía.");
     Illuminate\Support\Facades\Schema::dropIfExists("audits");
     Illuminate\Support\Facades\Schema::hasTable("migrations")
         && Illuminate\Support\Facades\DB::table("migrations")->where("migration", "like", "%_create_audits_table")->delete();
-'
-find app database -name '*_create_audits_table.php' -delete
+' && find app database -name '*_create_audits_table.php' -delete
 ```
 
-Si tu sistema no traía esa tabla, este paso no cambia nada.
+Con filas se detiene sin tocar nada. Si no te importan, vacía la tabla tú y
+repite el paso. Si tu sistema no traía esa tabla, este paso no cambia nada.
 
 ## 5. La llave de la cadena y el ancla
 
@@ -247,6 +282,9 @@ sin él, la migración del paso 12 se detiene.
 ```bash
 php artisan migrate
 ```
+
+Si ya hay una `activity_log` de otro paquete, la migración se detiene sin
+tocarla y dice qué hacer con ella. El paso 1 lo avisa antes.
 
 ## 7. Dos cuentas en la base
 
@@ -535,8 +573,8 @@ php artisan activity:verify
 php artisan chains:send-heads
 ```
 
-Los dos primeros recorren su cadena y delatan la fila alterada y la cola
-borrada; el tercero manda las cabezas al ancla. Los tres corren con la cuenta de
+Los dos primeros recorren su cadena y dan con la fila que difiere de lo que se
+selló y con la cola que falta; el tercero manda las cabezas al ancla. Los tres corren con la cuenta de
 la app. Una cadena con filas que lleva más de 48 horas sin verificarse es una
 falla del diagnóstico.
 
@@ -599,24 +637,35 @@ Primero, un modelo auditado con los traits del paquete: `SavesWithItsAudit`, o
 `SoftDeletesWithItsAudit` si tiene papelera, guardan el cambio y su auditoría en
 una misma transacción. Un atributo secreto se declara con `SecretRedactor`, y a
 `audits` llega como `[oculto]`. El comando lo hace en el modelo de usuarios del
-boilerplate; en otro sistema, haz el cambio a mano en un modelo que owen-it ya
-audite.
+boilerplate. Si no lo encuentra como lo espera, no lo toca, lo dice y termina con
+error: haz el cambio a mano, ahí o en otro modelo que owen-it ya audite.
 
 ```bash
-grep -q SoftDeletesWithItsAudit app/Modules/Access/Models/User.php || sed -i -E \
-    -e 's/^(    use .*), SoftDeletes\b(.*;)$/\1\2\n    use \\Zygma\\Trace\\Models\\Concerns\\SoftDeletesWithItsAudit { delete as deleteWithItsAudit; }/' \
-    -e 's/return parent::delete\(\);/return $this->deleteWithItsAudit();/' \
-    -e '/^    protected \$hidden = \[/i\    protected $attributeModifiers = [\x27password\x27 => \\Zygma\\Trace\\Support\\SecretRedactor::class];\n' \
-    app/Modules/Access/Models/User.php
+modelo=app/Modules/Access/Models/User.php
+if grep -q SoftDeletesWithItsAudit "$modelo"; then
+    echo "$modelo ya lleva el trait."
+elif [ "$(grep -cE '^    use Archivable \{$|^        delete as private remove;$| : \$this->remove\(\);$|^    protected \$hidden = \[$' "$modelo")" -eq 4 ]; then
+    sed -i -E \
+        -e 's/^    use Archivable \{$/    use Archivable, \\Zygma\\Trace\\Models\\Concerns\\SoftDeletesWithItsAudit {\n        \\Zygma\\Trace\\Models\\Concerns\\SoftDeletesWithItsAudit::restore insteadof Archivable;/' \
+        -e 's/^        delete as private remove;$/        Archivable::delete as private remove;/' \
+        -e 's/ : \$this->remove\(\);$/ : $this->getConnection()->transaction(fn (): ?bool => $this->remove());/' \
+        -e '/^    protected \$hidden = \[$/i\    protected $attributeModifiers = [\x27password\x27 => \\Zygma\\Trace\\Support\\SecretRedactor::class];\n' \
+        "$modelo"
+else
+    echo "$modelo no es como lo espera este comando: haz el cambio a mano." >&2
+    false
+fi
 ```
 
 Si el modelo ya lleva el trait, el comando no cambia nada: se puede repetir.
 
 **Un método de la clase le gana al del trait.** Ese modelo define su propio
-`delete()`: por eso el del trait entra con otro nombre y el del modelo lo llama.
-Si un modelo tuyo define `save()` o `delete()` y no llama al del trait, el cambio
-vuelve a quedar fuera de la transacción y nada lo avisa. La batería sí: «El
-borrado quedó sin su auditoría».
+`delete()`, que decide si la fila se borra o se queda en la papelera. El del trait
+no llega a correr, así que el del modelo abre la transacción él mismo. Si un modelo
+tuyo define `save()` o `delete()`, tiene dos formas de no quedar fuera: abrirla
+así, con `$this->getConnection()->transaction(…)`, o traer el del trait con otro
+nombre y llamarlo. Si no hace ninguna, el cambio queda fuera de la transacción y
+nada lo avisa. La batería sí: «El borrado quedó sin su auditoría».
 
 Después, la prueba. Usa el `TestCase` de tu sistema y declara cinco cosas: el
 nombre de tu base de pruebas, una instancia válida y sin guardar del modelo, lo
@@ -876,7 +925,7 @@ sistema, o espera una decisión tuya.
 
 ## Si `audits` ya tiene filas
 
-El paso 4 borra la tabla: con filas que importan, no lo corras. La historia se
+El paso 4 se niega a borrar una tabla con filas. La historia se
 conserva con dos migraciones que el paquete trae y tú copias a las tuyas, y la
 del paquete en medio, que crea la `audits` nueva.
 

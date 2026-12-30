@@ -53,6 +53,15 @@ class DoctorTest extends TestCase
             ->assertExitCode(1);
     }
 
+    public function test_un_limite_de_historial_de_owen_it_es_una_falla(): void
+    {
+        config(['audit.threshold' => 100]);
+
+        $this->artisan('activity:doctor')
+            ->expectsOutputToContain('audit.threshold es 100')
+            ->assertExitCode(1);
+    }
+
     public function test_fuera_de_production_una_falla_es_un_aviso_y_no_cambia_el_codigo_de_salida(): void
     {
         $this->app->detectEnvironment(fn (): string => 'local');
@@ -86,6 +95,7 @@ class DoctorTest extends TestCase
             'owen-it con su propio Audit' => [['audit.implementation' => AuditDeOwenIt::class], 'owen-it no guarda con el Audit del paquete'],
             'owen-it sin el resolvedor de tags' => [['audit.resolvers.tags' => null], 'owen-it no usa el resolvedor de tags del paquete'],
             'owen-it sin auditar la consola' => [['audit.console' => false], 'owen-it no audita lo que cambia un comando'],
+            'roles con los avisos de Spatie apagados' => [['permission.table_names' => ['roles' => 'roles'], 'permission.events_enabled' => false], 'Un cambio de rol o de permiso puede no quedar registrado'],
             'proveedor del actor que no existe' => [['activity.actor.provider' => 'clientes'], 'no está en auth.providers'],
             'proxies de confianza abiertos en la config' => [['trustedproxy.proxies' => '*'], 'Los proxies de confianza están abiertos'],
             'proxies que confían en quien llame' => [['trustedproxy.proxies' => 'REMOTE_ADDR'], 'Los proxies de confianza están abiertos'],
@@ -106,6 +116,15 @@ class DoctorTest extends TestCase
 
         $this->artisan('activity:doctor')
             ->expectsOutputToContain('Los hechos se escriben por la cola «traza» de la conexión «database», con el driver database');
+    }
+
+    public function test_de_los_roles_habla_solo_si_el_sistema_los_usa(): void
+    {
+        $this->artisan('activity:doctor')->doesntExpectOutputToContain('cambio de rol');
+
+        config(['permission.table_names' => ['roles' => 'roles'], 'permission.events_enabled' => true]);
+
+        $this->artisan('activity:doctor')->expectsOutputToContain('Cada cambio de rol y de permiso queda en la auditoría.');
     }
 
     public function test_los_proxies_abiertos_desde_bootstrap_tambien_cuentan(): void

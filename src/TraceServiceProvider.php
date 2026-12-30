@@ -6,7 +6,10 @@ namespace Zygma\Trace;
 
 use Composer\InstalledVersions;
 use Zygma\Trace\Console\Doctor;
+use Zygma\Trace\Console\ReconcileHistory;
 use Zygma\Trace\Console\SendChainHeads;
+use Zygma\Trace\Console\ShowHistory;
+use Zygma\Trace\Console\Survey;
 use Zygma\Trace\Console\VerifyActivityChain;
 use Zygma\Trace\Console\VerifyAuditChain;
 use Zygma\Trace\Contracts\Trazable;
@@ -16,9 +19,13 @@ use Zygma\Trace\Engines\PostgresEngine;
 use Zygma\Trace\Enums\AccessActivity;
 use Zygma\Trace\Http\Middleware\AssignTrace;
 use Zygma\Trace\Listeners\RecordAuthActivity;
+use Zygma\Trace\Listeners\RecordRoleChange;
 use Zygma\Trace\Listeners\RecordTrazableFact;
 use Zygma\Trace\Models\Activity;
 use Zygma\Trace\Models\Audit;
+use Zygma\Trace\Support\DatabaseServer;
+use Zygma\Trace\Support\HostModels;
+use Zygma\Trace\Support\RolePackage;
 use Zygma\Trace\Support\Trace;
 use Illuminate\Auth\Events\Failed;
 use Illuminate\Auth\Events\Login;
@@ -26,14 +33,17 @@ use Illuminate\Auth\Events\Logout;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Console\AboutCommand;
 use Illuminate\Foundation\Http\Kernel;
 use Illuminate\Support\Facades\Context;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
 use RuntimeException;
-use Throwable;
+use Spatie\Permission\Events\PermissionAttachedEvent;
+use Spatie\Permission\Events\PermissionDetachedEvent;
+use Spatie\Permission\Events\RoleAttachedEvent;
+use Spatie\Permission\Events\RoleDetachedEvent;
 
 /**
  * El único punto de arranque del paquete.
@@ -51,21 +61,17 @@ class TraceServiceProvider extends ServiceProvider
         ChainRegistry::register(Audit::class, Activity::class);
         ActivityCatalog::kinds(AccessActivity::class);
 
-        $this->app->singleton(Engine::class, fn (): Engine => match ($driver = $this->driver()) {
+        $this->app->singleton(Engine::class, fn (): Engine => match ($driver = DatabaseServer::driver()) {
             'pgsql' => new PostgresEngine,
             // MariaDB es la misma pieza con el driver de Laravel que sea: con `mysql` el sabor solo se sabe al conectar.
             'mysql', 'mariadb' => new MySqlEngine,
             default => throw new RuntimeException("La trazabilidad corre en Postgres, en MySQL y en MariaDB, no en «{$driver}»."),
         });
-    }
 
-    /** El driver de la conexión de la actividad, leído de la config: no abre la conexión. */
-    private function driver(): string
-    {
-        // `?:` y no `??`: una variable sin valor en el `.env` llega como cadena vacía.
-        $conexion = config('activity.connection') ?: config('database.default');
+        // Recuerda lo que alguien tenía entre las dos mitades de un mismo `sync`.
+        $this->app->scoped(RecordRoleChange::class);
 
-        return (string) config("database.connections.{$conexion}.driver");
+        $this->app->bind(HostModels::class, fn (): HostModels => HostModels::fromComposer($this->app->basePath()));
     }
 
     public function boot(): void
@@ -73,7 +79,7 @@ class TraceServiceProvider extends ServiceProvider
         // Cada motor trae sus migraciones: se cargan y se publican las del
         // motor de la conexión de la actividad. MariaDB usa las de MySQL. En
         // cualquier otro, ninguna.
-        $carpeta = match ($this->driver()) {
+        $carpeta = match (DatabaseServer::driver()) {
             'pgsql' => 'pgsql',
             'mysql', 'mariadb' => 'mysql',
             default => null,
@@ -97,6 +103,9 @@ class TraceServiceProvider extends ServiceProvider
             VerifyActivityChain::class,
             SendChainHeads::class,
             Doctor::class,
+            Survey::class,
+            ShowHistory::class,
+            ReconcileHistory::class,
         ]);
 
         $this->abrirLaTraza();
@@ -117,35 +126,12 @@ class TraceServiceProvider extends ServiceProvider
             'Versión' => InstalledVersions::isInstalled('zygma/trace')
                 ? (string) InstalledVersions::getPrettyVersion('zygma/trace')
                 : 'desconocida',
-            'Motor' => fn (): string => $this->servidor(),
+            'Motor' => function (): string {
+                $servidor = DatabaseServer::current();
+
+                return $servidor === null ? 'sin conexión' : "{$servidor->name} · {$servidor->verdict}";
+            },
         ]);
-    }
-
-    /** El servidor de la conexión de la actividad y si el paquete lo acepta, como lo dice el doctor. */
-    private function servidor(): string
-    {
-        $driver = $this->driver();
-
-        if (! in_array($driver, ['pgsql', 'mysql', 'mariadb'], true)) {
-            return ($driver ?: 'sin driver').' · no soportado';
-        }
-
-        try {
-            $conexion = DB::connection(config('activity.connection') ?: null);
-            $version = $driver === 'pgsql'
-                ? (string) $conexion->selectOne('show server_version')->server_version
-                : (string) $conexion->selectOne('select version() as version')->version;
-        } catch (Throwable) {
-            return 'sin conexión';
-        }
-
-        [$nombre, $acepta] = match (true) {
-            $driver === 'pgsql' => ['Postgres', PostgresEngine::accepts($version)],
-            str_contains(strtolower($version), 'mariadb') => ['MariaDB', MySqlEngine::accepts($version)],
-            default => ['MySQL', MySqlEngine::accepts($version)],
-        };
-
-        return "{$nombre} {$version} · ".($acepta ? 'aceptado' : 'no aceptado');
     }
 
     /**
@@ -159,6 +145,17 @@ class TraceServiceProvider extends ServiceProvider
         Event::listen(Logout::class, [RecordAuthActivity::class, 'handleLogout']);
         Event::listen(Failed::class, [RecordAuthActivity::class, 'handleFailed']);
         Event::listen(PasswordReset::class, [RecordAuthActivity::class, 'handlePasswordReset']);
+
+        // Sin spatie/laravel-permission nadie lanza estos cuatro, y `::class` no los carga.
+        Event::listen(RoleAttachedEvent::class, [RecordRoleChange::class, 'handleRoleAttached']);
+        Event::listen(RoleDetachedEvent::class, [RecordRoleChange::class, 'handleRoleDetached']);
+        Event::listen(PermissionAttachedEvent::class, [RecordRoleChange::class, 'handlePermissionAttached']);
+        Event::listen(PermissionDetachedEvent::class, [RecordRoleChange::class, 'handlePermissionDetached']);
+
+        // Corre en cada consulta: solo donde hay roles que mirar.
+        if (RolePackage::isUsed()) {
+            Event::listen(QueryExecuted::class, [RecordRoleChange::class, 'handleQueryExecuted']);
+        }
     }
 
     /**

@@ -69,6 +69,16 @@ class ContextoDeLaPeticionTest extends TestCase
         $this->assertNull($contexto['session_hash']);
     }
 
+    /** Postgres y MySQL rechazan la fila entera, y el intento de entrar se quedaría sin rastro. */
+    public function test_lo_que_no_es_utf8_no_impide_guardar_el_hecho(): void
+    {
+        Request::setTrustedProxies([self::PROXY], Request::HEADER_X_FORWARDED_FOR);
+
+        $contexto = ActivityContext::fromRequest($this->peticion(self::PROXY, ['HTTP_USER_AGENT' => "Nav \xff", 'HTTP_CF_IPCITY' => "Le\xf3n"]));
+
+        $this->assertSame(['Nav ?', 'Le?n'], [$contexto['user_agent'], $contexto['context']['city']]);
+    }
+
     public function test_la_sesion_se_guarda_como_el_hash_de_su_llave(): void
     {
         $peticion = $this->peticion('203.0.113.9');

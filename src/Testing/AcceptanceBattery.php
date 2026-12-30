@@ -187,15 +187,16 @@ trait AcceptanceBattery
     {
         $modelo = $this->auditedModel();
         $cambio = $this->auditedChange();
-        $papelera = self::hasTrash($modelo);
+        $papelera = false;
         $antes = [];
 
-        [$traza, $canal] = $this->inWebRequest(function () use ($modelo, $cambio, $papelera, &$antes): void {
+        [$traza, $canal] = $this->inWebRequest(function () use ($modelo, $cambio, &$papelera, &$antes): void {
             $this->batterySave($modelo);
             $antes = Arr::only($modelo->getAttributes(), array_keys($cambio));
             $modelo->update($cambio);
             $modelo->delete();
-            if ($papelera) {
+            // Un modelo con papelera puede borrar de verdad lo que nadie usa: cuenta lo que hizo.
+            if ($papelera = $modelo->exists) {
                 $modelo->restore();
             }
         });
@@ -213,7 +214,11 @@ trait AcceptanceBattery
 
             $this->assertContains('canal:'.$canal, $tags);
             $this->assertContains('traza:'.$traza, $tags);
-            $this->assertNotContains('borrado:definitivo', $tags);
+            $this->assertSame(
+                $fila->event === 'deleted' && ! $papelera && self::hasTrash($modelo),
+                in_array('borrado:definitivo', $tags, true),
+                "El tag borrado:definitivo no dice lo que pasó en la fila «{$fila->event}».",
+            );
         }
 
         $this->assertChained(new Audit);
@@ -276,6 +281,9 @@ trait AcceptanceBattery
         $this->assertSame($habia + 1, $filas(), 'El borrado definitivo quedó sin su auditoría.');
 
         $modelo->fresh()?->delete();
+        if ($filas() === $habia) {
+            return; // La borró de verdad: no hay nada que restaurar.
+        }
         $falla(fn () => $modelo->newQueryWithoutScopes()->findOrFail($modelo->getKey())->restore());
         $this->assertTrue($modelo->newQueryWithoutScopes()->findOrFail($modelo->getKey())->trashed(), 'La restauración quedó sin su auditoría.');
     }

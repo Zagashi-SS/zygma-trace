@@ -146,6 +146,42 @@ class DoctorTest extends DatabaseTestCase
         $this->doctor()->expectsOutputToContain('A «activity_log» le falta la columna trace_id')->assertExitCode(1);
     }
 
+    /** A la tabla de otro paquete no le falta nada: agregarle columnas, como pide la revisión de arriba, la rompería. */
+    public function test_una_activity_log_de_otro_paquete_es_una_sola_falla_que_no_pide_cambiarla(): void
+    {
+        $this->comoDueno(function (Connection $dueno): void {
+            $dueno->unprepared('DROP TABLE activity_log');
+            $this->activityLogDeSpatie($dueno);
+            // En MySQL el permiso que la app ya tenía sobre ese nombre sobrevive a la tabla.
+            self::enMySql() || $dueno->unprepared('GRANT SELECT ON activity_log TO traza_app');
+        });
+
+        $this->doctor()
+            ->expectsOutputToContain('«activity_log» ya existe y es de otro paquete')
+            ->doesntExpectOutputToContain('A «activity_log» le falta la columna')
+            ->doesntExpectOutputToContain('nunca se ha verificado')
+            ->assertExitCode(1);
+    }
+
+    /** Así queda la base cuando la migración se detuvo: la cadena de esa tabla no se llegó a dar de alta, y no hay que darla. */
+    public function test_con_la_migracion_detenida_no_pide_dar_de_alta_la_cadena_de_la_tabla_ajena(): void
+    {
+        $this->comoDueno(function (): void {
+            $this->vaciarLaBase();
+            $dueno = DB::connection('prueba');
+            $this->activityLogDeSpatie($dueno);
+            $error = $this->error(fn () => $this->artisan('migrate', ['--force' => true])->run());
+            $this->assertStringContainsString('es de otro paquete', (string) $error?->getMessage());
+            self::enMySql() || $dueno->unprepared('GRANT USAGE ON SCHEMA public TO traza_app; GRANT SELECT ON ALL TABLES IN SCHEMA public TO traza_app');
+        });
+        $this->darPermisosALaApp();
+
+        $this->doctor()
+            ->expectsOutputToContain('«activity_log» ya existe y es de otro paquete')
+            ->doesntExpectOutputToContain('Falta la fila de candado de la cadena «activity_log»')
+            ->assertExitCode(1);
+    }
+
     public function test_falla_si_una_columna_que_entra_al_hash_cambio_de_tipo(): void
     {
         $this->comoDueno(fn (Connection $dueno) => $dueno->unprepared(self::enMySql()

@@ -9,6 +9,7 @@ use Zygma\Trace\Engines\Engine;
 use Zygma\Trace\Models\Activity;
 use Zygma\Trace\Models\Audit;
 use Illuminate\Database\Connection;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -34,6 +35,23 @@ class CadenaTest extends DatabaseTestCase
         $this->assertSame(1, $resultado['checked']);
     }
 
+    /**
+     * Se verifica por partes: el eslabón que une dos partes también cuenta.
+     *
+     * @param  class-string<Audit|Activity>  $modelo
+     */
+    #[DataProvider('cadenas')]
+    public function test_una_cadena_de_mas_de_una_parte_se_verifica_entera(string $modelo): void
+    {
+        $filas = DB::transaction(fn (): array => array_map(fn (): Audit|Activity => $modelo === Audit::class ? $this->registro() : $this->hecho(), range(1, 1002)));
+        $this->assertSame(['checked' => 1002, 'broken' => null, 'head' => $filas[1001]->hash], $modelo::verifyChain());
+
+        $this->sinProteccion($filas[999], fn (Connection $dueno) => $dueno->table($filas[999]->getTable())->where('id', $filas[999]->getKey())->delete());
+
+        $resultado = $modelo::verifyChain();
+        $this->assertSame([999, $filas[1000]->getKey()], [$resultado['checked'], $resultado['broken']?->getKey()]);
+    }
+
     /** @param  class-string<Audit|Activity>  $modelo */
     #[DataProvider('cadenas')]
     public function test_borrar_la_cola_se_detecta_como_cabeza_perdida(string $modelo): void
@@ -48,6 +66,22 @@ class CadenaTest extends DatabaseTestCase
         // Lo que queda es una cadena consistente: solo la cabeza guardada la delata.
         $this->assertNull($modelo::verifyChain()['broken']);
         $this->assertSame(['id' => $ultima->getKey(), 'hash' => $ultima->hash], array_intersect_key((array) $modelo::lostHead(), ['id' => 0, 'hash' => 0]));
+    }
+
+    /**
+     * Un seeder de Laravel corre con `WithoutModelEvents`: una fila sin hash
+     * deja la cadena rota desde ahí.
+     *
+     * @param  class-string<Audit|Activity>  $modelo
+     */
+    #[DataProvider('cadenas')]
+    public function test_con_los_eventos_de_modelo_apagados_la_fila_se_encadena_igual(string $modelo): void
+    {
+        Model::withoutEvents(fn (): array => $this->tresFilas($modelo));
+        $this->tresFilas($modelo);
+
+        $this->assertSame([6, null], [$modelo::verifyChain()['checked'], $modelo::verifyChain()['broken']]);
+        $this->assertSame(0, $modelo::query()->whereNull('hash')->count());
     }
 
     public function test_un_alta_dentro_de_una_transaccion_que_ya_leyo_se_encadena_al_ultimo_eslabon(): void

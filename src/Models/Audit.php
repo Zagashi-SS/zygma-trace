@@ -50,6 +50,15 @@ class Audit extends OwenItAudit
         return $this->morphTo();
     }
 
+    /**
+     * Lo manda el navegador, y owen-it lo pasa tal cual: más largo que su
+     * columna, o con algo que no es UTF-8, la base rechaza la fila entera.
+     */
+    public function setUserAgentAttribute(?string $valor): void
+    {
+        $this->attributes['user_agent'] = $valor === null ? null : mb_substr(mb_scrub($valor, 'UTF-8'), 0, 1023, 'UTF-8');
+    }
+
     protected static function booted(): void
     {
         static::updating(function (): never {

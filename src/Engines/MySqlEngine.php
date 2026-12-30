@@ -314,7 +314,7 @@ final class MySqlEngine implements Engine
         $anota = $this->canLogRejections($app);
 
         foreach ($cadenas as $tabla => $modelo) {
-            if (($falta = TableShape::absent($app, $tabla)) !== null) {
+            if (($falta = TableShape::absent($app, $tabla) ?? TableShape::foreign($app, $tabla)) !== null) {
                 $hallazgos[] = $falta;
 
                 continue;
@@ -356,7 +356,8 @@ final class MySqlEngine implements Engine
 
         array_push(
             $hallazgos,
-            ...$this->lockFindings($app, array_keys($cadenas), $puedeTomarla),
+            // La tabla de otro paquete no es una cadena: pedir su fila de candado contradice que no se toca.
+            ...$this->lockFindings($app, array_values(array_filter(array_keys($cadenas), fn (string $tabla): bool => TableShape::foreign($app, $tabla) === null)), $puedeTomarla),
             ...array_filter([$this->innoDbFinding($app, self::LOCKS)]),
             ...$this->serverFindings($app, $mariaDb),
         );

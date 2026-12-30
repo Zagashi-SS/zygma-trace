@@ -125,7 +125,7 @@ final class PostgresEngine implements Engine
         $hallazgos = [Finding::ok("El servidor es Postgres {$version}.")];
 
         foreach ($cadenas as $tabla => $modelo) {
-            if (($falta = TableShape::absent($app, $tabla)) !== null) {
+            if (($falta = TableShape::absent($app, $tabla) ?? TableShape::foreign($app, $tabla)) !== null) {
                 $hallazgos[] = $falta;
 
                 continue;

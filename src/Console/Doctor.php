@@ -9,16 +9,17 @@ use Closure;
 use Zygma\Trace\ChainRegistry;
 use Zygma\Trace\Diagnostics\Finding;
 use Zygma\Trace\Diagnostics\Severity;
+use Zygma\Trace\Diagnostics\TableShape;
 use Zygma\Trace\Engines\Engine;
 use Zygma\Trace\Models\Audit;
 use Zygma\Trace\Support\AuditTagsResolver;
+use Zygma\Trace\Support\RolePackage;
 use Illuminate\Console\Command;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use PDOException;
 use RuntimeException;
 
@@ -83,6 +84,7 @@ class Doctor extends Command
             ...$this->delMotor(),
             ...$this->deLaCadena(),
             ...$this->deOwenIt(),
+            ...$this->deLosRoles(),
             ...$this->delAnfitrion(),
         ];
     }
@@ -165,7 +167,22 @@ class Doctor extends Command
             config('audit.console') === true
                 ? Finding::ok('owen-it audita también la consola.')
                 : Finding::failure('owen-it no audita lo que cambia un comando, un seeder ni un job. En config/audit.php, pon `console` en true.'),
+            ($limite = (int) config('audit.threshold')) > 0
+                ? Finding::failure("audit.threshold es {$limite}: owen-it borra los registros que pasan de ese número, la base lo rechaza y el modelo deja de poder guardarse. En config/audit.php, pon `threshold` en 0.")
+                : Finding::ok('owen-it no borra registros viejos.'),
         ];
+    }
+
+    /** @return list<Finding> */
+    private function deLosRoles(): array
+    {
+        if (! RolePackage::isUsed()) {
+            return [];
+        }
+
+        return [($falta = RolePackage::missing()) === null
+            ? Finding::ok('Cada cambio de rol y de permiso queda en la auditoría.')
+            : Finding::failure("Un cambio de rol o de permiso puede no quedar registrado: {$falta}")];
     }
 
     /** @return list<Finding> */
@@ -221,7 +238,10 @@ class Doctor extends Command
         $hallazgos = [];
 
         foreach ($cadenas as $tabla => $modelo) {
-            if (! Schema::connection((new $modelo)->getConnectionName())->hasTable($tabla)) {
+            $conexion = (new $modelo)->getConnection();
+
+            // Lo dice ya la revisión del motor, y de una tabla ajena no hay cadena que verificar.
+            if ((TableShape::absent($conexion, $tabla) ?? TableShape::foreign($conexion, $tabla)) !== null) {
                 continue;
             }
 

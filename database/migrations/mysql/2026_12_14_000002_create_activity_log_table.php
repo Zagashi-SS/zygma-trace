@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Zygma\Trace\Diagnostics\TableShape;
 use Zygma\Trace\Engines\Engine;
 use Zygma\Trace\Models\Activity;
 use Zygma\Trace\Support\CreatedTables;
@@ -16,7 +17,7 @@ use Illuminate\Support\Facades\Schema;
  * Sin claves foráneas: la tabla puede vivir en otra base que la de los
  * usuarios. Por eso el nombre del usuario se copia junto a su id, para que la
  * fila se lea sola aunque el usuario cambie o desaparezca. Si la tabla ya
- * existe no la vuelve a crear.
+ * existe no la vuelve a crear, y si es de otro paquete se detiene sin tocarla.
  */
 return new class extends Migration
 {
@@ -26,6 +27,10 @@ return new class extends Migration
 
         $motor = app(Engine::class);
         $conexion = $esquema->getConnection();
+
+        if (($ajena = TableShape::foreign($conexion, 'activity_log')) !== null) {
+            throw new RuntimeException($ajena->message);
+        }
 
         // Repetir la migración sobre una tabla que quedó a medias no la vuelve
         // a crear, pero sí le repone la protección que le falte.

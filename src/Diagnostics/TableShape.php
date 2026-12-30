@@ -43,6 +43,21 @@ final class TableShape
     }
 
     /**
+     * La falla de una `activity_log` que creó otro paquete, o null si no lo es.
+     * El de Spatie llama igual a la suya. Se reconoce por `occurred_at`, que la
+     * del paquete siempre tuvo: a esa tabla no le faltan columnas, sobra aquí.
+     */
+    public static function foreign(Connection $conexion, string $tabla): ?Finding
+    {
+        $esquema = $conexion->getSchemaBuilder();
+
+        return $tabla !== 'activity_log' || ! $esquema->hasTable($tabla) || $esquema->hasColumn($tabla, 'occurred_at') ? null : Finding::failure(
+            "La tabla «{$tabla}» ya existe y es de otro paquete: no tiene la columna occurred_at. Este paquete no la toca. "
+            .'Cámbiale el nombre a la del otro paquete, o manda la actividad a otra base con ACTIVITY_DB_CONNECTION, y vuelve a migrar.',
+        );
+    }
+
+    /**
      * @param  class-string<Model>  $modelo
      * @param  array{audits: array<string, string>, activity: array<string, string>}  $tipos  el tipo que el motor da a cada columna que entra al hash, en la auditoría y en la actividad
      * @return list<Finding>

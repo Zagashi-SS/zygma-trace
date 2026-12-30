@@ -40,7 +40,7 @@ class ActivityContext
 
         if ($request->isFromTrustedProxy()) {
             $ubicacion = array_filter(array_map(
-                fn (string $cabecera): string => Str::limit((string) $request->header($cabecera), 100, ''),
+                fn (string $cabecera): string => Str::limit(mb_scrub((string) $request->header($cabecera), 'UTF-8'), 100, ''),
                 config('activity.context.location_headers') ?? [],
             ));
         }
@@ -49,7 +49,7 @@ class ActivityContext
 
         return [
             'ip' => $request->ip(),
-            'user_agent' => Str::limit((string) $request->userAgent(), 500, '') ?: null,
+            'user_agent' => Str::limit(mb_scrub((string) $request->userAgent(), 'UTF-8'), 500, '') ?: null,
             'session_hash' => $sesion === null ? null : hash('sha256', (string) $sesion),
             'context' => $ubicacion,
         ];

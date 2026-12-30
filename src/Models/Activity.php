@@ -86,7 +86,8 @@ class Activity extends Model
     }
 
     /**
-     * El tipo de hecho, del módulo que lo trae: se guarda como texto.
+     * El tipo de hecho, del módulo que lo trae: se guarda como texto. Al ponerlo
+     * se exige que alguno lo registre: la fila ya no se podría corregir.
      *
      * @return Attribute<ActivityKind, ActivityKind|string>
      */
@@ -94,7 +95,7 @@ class Activity extends Model
     {
         return Attribute::make(
             get: fn (string $valor): ActivityKind => ActivityCatalog::find($valor),
-            set: fn (ActivityKind|string $valor): string => $valor instanceof ActivityKind ? (string) $valor->value : $valor,
+            set: fn (ActivityKind|string $valor): string => (string) ActivityCatalog::find($valor instanceof ActivityKind ? (string) $valor->value : $valor)->value,
         );
     }
 
@@ -147,7 +148,8 @@ class Activity extends Model
             (string) ($crudo['id'] ?? ''),
             (string) ($crudo['user_id'] ?? ''),
             (string) ($crudo['user_name'] ?? ''),
-            $this->event->value,
+            // En crudo: un tipo que ningún módulo registra es una fila alterada o de un módulo que se quitó, no un error.
+            (string) ($crudo['event'] ?? ''),
             (string) ($crudo['subject_type'] ?? ''),
             (string) ($crudo['subject_id'] ?? ''),
             $this->context === null ? '' : (string) json_encode(self::sortKeys($this->context)),

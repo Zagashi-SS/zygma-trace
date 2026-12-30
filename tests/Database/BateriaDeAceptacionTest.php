@@ -10,6 +10,7 @@ use Zygma\Trace\Models\Activity;
 use Zygma\Trace\Models\Audit;
 use Zygma\Trace\Testing\AcceptanceBattery;
 use Zygma\Trace\Tests\Support\Cliente;
+use Zygma\Trace\Tests\Support\ClienteQueSeRetira;
 use Zygma\Trace\Tests\Support\ClienteSinPapelera;
 use Zygma\Trace\Tests\Support\Usuario;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -19,6 +20,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use PHPUnit\Framework\AssertionFailedError;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\SkippedTest;
 
 /**
@@ -130,6 +132,20 @@ class BateriaDeAceptacionTest extends AnfitrionTestCase
 
         $this->test_crear_actualizar_eliminar_y_restaurar_dejan_una_fila_por_cambio();
         $this->assertSame(['created', 'updated', 'deleted'], Audit::query()->orderBy('id')->pluck('event')->all());
+        $this->test_un_cambio_cuya_auditoria_falla_no_queda();
+    }
+
+    /** La papelera la decide lo que hizo `delete()`, no que el modelo lleve `SoftDeletes`. */
+    #[TestWith([false, ['created', 'updated', 'deleted']])]
+    #[TestWith([true, ['created', 'updated', 'deleted', 'restored']])]
+    public function test_con_un_modelo_que_solo_va_a_la_papelera_si_alguien_lo_usa(bool $enUso, array $eventos): void
+    {
+        $this->modelo = ClienteQueSeRetira::class;
+        ClienteQueSeRetira::$enUso = $enUso;
+
+        $this->test_crear_actualizar_eliminar_y_restaurar_dejan_una_fila_por_cambio();
+        $this->assertSame($eventos, Audit::query()->orderBy('id')->pluck('event')->all());
+        $this->test_borrar_de_verdad_lleva_el_tag_de_borrado_definitivo();
         $this->test_un_cambio_cuya_auditoria_falla_no_queda();
     }
 
