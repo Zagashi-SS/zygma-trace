@@ -24,6 +24,7 @@ class HostModelsTest extends TestCase
         $this->assertSame([Nota::class, Pedido::class], $this->clases($modelos));
     }
 
+    /** Tampoco cuenta la prueba que un módulo lleva dentro: en producción no carga ninguna, y taparían a la que importa. */
     public function test_dice_que_clases_no_pudo_cargar(): void
     {
         $modelos = new HostModels([self::ESPACIO => [self::CARPETA]]);

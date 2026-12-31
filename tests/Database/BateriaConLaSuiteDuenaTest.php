@@ -16,7 +16,7 @@ use PHPUnit\Framework\Attributes\Group;
  * migra, para que `RefreshDatabase` corra en sus otras clases: la conexión por
  * defecto es la dueña, y la batería abre ella la de la app.
  *
- * Hereda las pruebas de la otra clase: las diez de la batería y sus guardas
+ * Hereda las pruebas de la otra clase: las once de la batería y sus guardas
  * valen igual entrando así.
  */
 class BateriaConLaSuiteDuenaTest extends BateriaDeAceptacionTest

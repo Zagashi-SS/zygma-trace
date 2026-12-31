@@ -4,9 +4,15 @@ declare(strict_types=1);
 
 namespace Zygma\Trace\Tests\Unit;
 
+use Zygma\Trace\ActivityCatalog;
 use Zygma\Trace\Models\Audit;
 use Zygma\Trace\Support\AuditTagsResolver;
+use Zygma\Trace\Support\HostModels;
+use Zygma\Trace\Tests\Support\Anfitrion\Models\Huerfano;
+use Zygma\Trace\Tests\Support\Anfitrion\Models\Nota;
+use Zygma\Trace\Tests\Support\Anfitrion\Models\Pedido;
 use Zygma\Trace\Tests\TestCase;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Support\Facades\Storage;
 use OwenIt\Auditing\Models\Audit as AuditDeOwenIt;
@@ -42,6 +48,7 @@ class DoctorTest extends TestCase
     protected function tearDown(): void
     {
         TrustProxies::flushState();
+        Relation::morphMap([], false);
 
         parent::tearDown();
     }
@@ -127,6 +134,61 @@ class DoctorTest extends TestCase
         $this->artisan('activity:doctor')->expectsOutputToContain('Cada cambio de rol y de permiso queda en la auditoría.');
     }
 
+    /** Un pendiente pide una decisión, no detiene un despliegue: la que falla es la batería. */
+    public function test_dice_cuantos_modelos_hay_de_cada_estado_y_nombra_los_pendientes(): void
+    {
+        config(['activity.enabled' => true]);
+        Relation::morphMap(['pedido' => Pedido::class]);
+        $this->conLosModelosDelAnfitrion();
+
+        $this->artisan('activity:doctor')
+            ->expectsOutputToContain('AVISO  De 2 modelos, 1 se registra, 0 se excluyen con su motivo y 1 está pendiente: Nota.')
+            ->expectsOutputToContain('ActivityCatalog::exclude()')
+            ->expectsOutputToContain('1 clase no se pudo cargar')
+            ->expectsOutputToContain('La trazabilidad no está bien instalada: 1 falla.');
+
+        ActivityCatalog::exclude([Nota::class => 'Es un borrador.', Huerfano::class => 'No es un modelo.']);
+
+        $this->artisan('activity:doctor')
+            ->expectsOutputToContain('BIEN   De 2 modelos, 1 se registra, 1 se excluye con su motivo y 0 están pendientes.')
+            ->doesntExpectOutputToContain('AVISO')
+            ->doesntExpectOutputToContain('no se pudo cargar');
+    }
+
+    public function test_avisa_de_un_modelo_excluido_que_se_registra_igual(): void
+    {
+        $this->conLosModelosDelAnfitrion();
+        ActivityCatalog::exclude([Pedido::class => 'Trae datos de salud.']);
+
+        $this->artisan('activity:doctor')
+            ->expectsOutputToContain('AVISO  Pedido está excluido y se registra igual');
+    }
+
+    /** Solo de los que dejan filas: uno pendiente todavía no guarda nada. */
+    public function test_nombra_los_modelos_que_se_registran_sin_alias(): void
+    {
+        $this->conLosModelosDelAnfitrion();
+
+        $this->artisan('activity:doctor')
+            ->expectsOutputToContain('AVISO  Sin alias: Pedido.')
+            ->expectsOutputToContain("Relation::morphMap(['Zygma\\Trace\\Tests\\Support\\Anfitrion\\Models\\Pedido' => Pedido::class])");
+
+        // Lo que acaba de pedir. No cambia lo que se guarda hoy, y aun así cuenta como decidido.
+        Relation::morphMap([Pedido::class => Pedido::class]);
+
+        $this->artisan('activity:doctor')->doesntExpectOutputToContain('Sin alias');
+    }
+
+    /** Sin modelos que mirar, decir que están todos decididos sería falso. */
+    public function test_sin_modelos_a_la_vista_no_dice_que_estan_decididos(): void
+    {
+        $this->app->instance(HostModels::class, new HostModels([]));
+
+        $this->artisan('activity:doctor')
+            ->expectsOutputToContain('LÍMITE No hay modelos en las carpetas que carga tu composer.json')
+            ->doesntExpectOutputToContain('se registra');
+    }
+
     public function test_los_proxies_abiertos_desde_bootstrap_tambien_cuentan(): void
     {
         TrustProxies::at('*');
@@ -141,5 +203,12 @@ class DoctorTest extends TestCase
         config(['activity.context.location_headers' => []]);
 
         $this->artisan('activity:doctor')->expectsOutputToContain('Los proxies de confianza están abiertos');
+    }
+
+    private function conLosModelosDelAnfitrion(): void
+    {
+        $this->app->instance(HostModels::class, new HostModels([
+            'Zygma\\Trace\\Tests\\Support\\Anfitrion\\' => [__DIR__.'/../Support/Anfitrion'],
+        ]));
     }
 }

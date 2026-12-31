@@ -17,6 +17,11 @@ use Throwable;
  * Para saber si una clase es un modelo hay que cargarla. Solo carga un archivo
  * que define la clase de su nombre y con un padre: uno de funciones, cargado
  * dos veces, tumbaría el proceso.
+ *
+ * Un módulo puede llevar sus pruebas dentro, en `Tests`. En producción no carga
+ * ninguna, porque su padre es una dependencia de desarrollo: no se cuentan como
+ * ilegibles, o taparían al modelo que de verdad no carga. Un modelo que sí carga
+ * se cuenta aunque esté ahí.
  */
 final class HostModels
 {
@@ -56,7 +61,9 @@ final class HostModels
                             $modelos[$clase] = new $clase;
                         }
                     } catch (Throwable) {
-                        $this->unreadable[] = $clase;
+                        if (! preg_match('#(^|/)tests/#i', $archivo->getRelativePathname())) {
+                            $this->unreadable[] = $clase;
+                        }
                     }
                 }
             }

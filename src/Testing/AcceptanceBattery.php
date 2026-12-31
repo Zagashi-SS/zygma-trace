@@ -13,6 +13,8 @@ use Zygma\Trace\Enums\AccessActivity;
 use Zygma\Trace\Models\Activity;
 use Zygma\Trace\Models\Audit;
 use Zygma\Trace\Support\Channel;
+use Zygma\Trace\Support\HostModels;
+use Zygma\Trace\Support\ModelDecisions;
 use Zygma\Trace\Support\SecretRedactor;
 use Zygma\Trace\Support\Trace;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -181,6 +183,25 @@ trait AcceptanceBattery
         $this->batteryRows = [];
         $this->emptyTheChains();
         date_default_timezone_set((string) $this->batteryTimezone);
+    }
+
+    /** Un modelo sin registrar puede ser una decisión o un olvido, y el código tiene que decir cuál. */
+    public function test_cada_modelo_se_registra_o_se_excluye_con_su_motivo(): void
+    {
+        $codigo = app(HostModels::class);
+        $modelos = ModelDecisions::of($codigo->all(), $codigo->unreadable);
+        if ($modelos->count() === 0 && $modelos->unreadable === []) {
+            $this->markTestSkipped('No hay modelos en las carpetas que carga el composer.json del sistema.');
+        }
+
+        $exclusion = "ActivityCatalog::exclude([Modelo::class => 'por qué no'])";
+        foreach ([
+            "Falta decidir si se registran. Haz que owen-it los audite, o exclúyelos desde el provider de su módulo con {$exclusion}:" => $modelos->pending,
+            'Están excluidos y se registran igual: excluir no apaga owen-it. Quítales la auditoría, o quita la exclusión:' => $modelos->contradicted,
+            "No se pudieron cargar, así que no se sabe si son modelos. Arréglalas, o di por qué no cuentan con {$exclusion}:" => $modelos->unreadable,
+        ] as $falta => $clases) {
+            $this->assertSame([], $clases, $falta."\n- ".implode("\n- ", $clases));
+        }
     }
 
     public function test_crear_actualizar_eliminar_y_restaurar_dejan_una_fila_por_cambio(): void

@@ -7,12 +7,15 @@ namespace Zygma\Trace;
 use Zygma\Trace\Contracts\ActivityKind;
 use Zygma\Trace\Contracts\DescribesAuditedState;
 use Zygma\Trace\Models\Audit;
+use Illuminate\Database\Eloquent\Model;
+use InvalidArgumentException;
 use ValueError;
 
 /**
  * Lo que cada módulo le da a la actividad desde su provider: sus tipos de hecho,
- * cómo se nombran sus registros auditados, cómo quedaron tras un cambio y qué
- * componentes anotan intenciones. El paquete lo lee de aquí sin conocerlos.
+ * cómo se nombran sus registros auditados, cómo quedaron tras un cambio, qué
+ * modelos no se registran a propósito y qué componentes anotan intenciones. El
+ * paquete lo lee de aquí sin conocerlos.
  */
 final class ActivityCatalog
 {
@@ -32,6 +35,24 @@ final class ActivityCatalog
     public static function snapshot(string $clase): void
     {
         config(['activity.snapshots' => array_values(array_unique([...config('activity.snapshots', []), $clase]))]);
+    }
+
+    /**
+     * Los modelos que a propósito no dejan registro, cada uno con su motivo. Lo
+     * leen el doctor y la batería, que sin esto los dan por pendientes. No
+     * apaga nada: un modelo que owen-it audita se sigue registrando.
+     *
+     * @param  array<class-string<Model>, string>  $motivos  la clase del modelo => por qué no se registra
+     */
+    public static function exclude(array $motivos): void
+    {
+        foreach ($motivos as $clase => $motivo) {
+            if (! is_string($clase) || ! is_string($motivo) || blank($motivo)) {
+                throw new InvalidArgumentException('Falta el motivo por el que no se registra '.(is_string($clase) ? $clase : $motivo).'. Va como ActivityCatalog::exclude([Modelo::class => \'por qué no\']).');
+            }
+        }
+
+        config(['activity.excluded' => [...config('activity.excluded', []), ...$motivos]]);
     }
 
     /** Los componentes de Livewire cuyas llamadas y cambios se anotan, por el inicio de su namespace. */
@@ -62,6 +83,12 @@ final class ActivityCatalog
     public static function sujetos(): array
     {
         return config('activity.subjects', []);
+    }
+
+    /** @return array<class-string<Model>, string> la clase => su motivo */
+    public static function excluidos(): array
+    {
+        return config('activity.excluded', []);
     }
 
     /** @return list<array<string, mixed>>|null cómo quedó el registro, si algún módulo lo describe */

@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Zygma\Trace\Tests\Database;
 
 use Closure;
+use Zygma\Trace\ActivityCatalog;
 use Zygma\Trace\Models\Audit;
 use Zygma\Trace\Support\AuditTagsResolver;
 use Zygma\Trace\Support\HostModels;
+use Zygma\Trace\Tests\Support\Anfitrion\Models\Nota;
 use Zygma\Trace\Tests\Support\Anfitrion\Models\Pedido;
 use Zygma\Trace\Tests\Support\Cliente;
 use Zygma\Trace\Tests\Support\Usuario;
@@ -201,6 +203,28 @@ class SurveyTest extends DatabaseTestCase
         $this->assertStringContainsString('Tablas sin un modelo en tu código, donde suelen vivir las relaciones: nota_pedido.', $salida);
         $this->assertStringContainsString('No se pudieron cargar', $salida);
         $this->assertStringContainsString('Huerfano', $salida);
+    }
+
+    public function test_un_modelo_excluido_sale_con_su_motivo_y_no_como_pendiente(): void
+    {
+        ActivityCatalog::exclude([Nota::class => 'Es un borrador: se borra al enviarla.']);
+
+        [$salida] = $this->reconocer();
+
+        $this->assertStringContainsString('Se registra 1 de 2 modelos: Pedido.', $salida);
+        $this->assertStringContainsString('DATO Se excluye con su motivo: Nota (Es un borrador: se borra al enviarla.)', $salida);
+        $this->assertStringNotContainsString('nada dice si es a propósito', $salida);
+        $this->assertStringContainsString('Sin alias: Pedido.', $salida, 'El excluido no deja filas: no necesita alias.');
+    }
+
+    /** Con historia, el alias correcto es el nombre que la clase ya tiene. Está declarado aunque no cambie nada hoy. */
+    public function test_el_nombre_de_hoy_cuenta_como_alias(): void
+    {
+        Relation::morphMap([Pedido::class => Pedido::class, 'nota' => Nota::class]);
+
+        [$salida] = $this->reconocer();
+
+        $this->assertStringNotContainsString('Sin alias', $salida);
     }
 
     /** Con enforceMorphMap, preguntarle su alias a un modelo que no lo tiene lanza una excepción. */

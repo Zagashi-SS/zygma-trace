@@ -4,11 +4,16 @@ declare(strict_types=1);
 
 namespace Zygma\Trace\Tests\Database;
 
+use Zygma\Trace\ActivityCatalog;
 use Zygma\Trace\ActivityRecorder;
 use Zygma\Trace\Enums\AccessActivity;
 use Zygma\Trace\Models\Activity;
 use Zygma\Trace\Models\Audit;
+use Zygma\Trace\Support\HostModels;
 use Zygma\Trace\Testing\AcceptanceBattery;
+use Zygma\Trace\Tests\Support\Anfitrion\Models\Huerfano;
+use Zygma\Trace\Tests\Support\Anfitrion\Models\Nota;
+use Zygma\Trace\Tests\Support\Anfitrion\Models\Pedido;
 use Zygma\Trace\Tests\Support\Cliente;
 use Zygma\Trace\Tests\Support\ClienteQueSeRetira;
 use Zygma\Trace\Tests\Support\ClienteSinPapelera;
@@ -16,6 +21,7 @@ use Zygma\Trace\Tests\Support\Usuario;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use PHPUnit\Framework\AssertionFailedError;
@@ -58,6 +64,12 @@ class BateriaDeAceptacionTest extends AnfitrionTestCase
         // solo sus tipos de hecho. La batería lo fija ella al abrir.
         config(['activity.enabled' => false, 'activity.chain.key' => '', 'queue.default' => 'null', 'activity.kinds' => [AccessActivity::class]]);
         Storage::forgetDisk('local');
+
+        // Un anfitrión con sus modelos ya decididos: Pedido se registra.
+        $this->app->instance(HostModels::class, new HostModels([
+            'Zygma\\Trace\\Tests\\Support\\Anfitrion\\' => [__DIR__.'/../Support/Anfitrion'],
+        ]));
+        ActivityCatalog::exclude([Nota::class => 'Es un borrador.', Huerfano::class => 'No es un modelo.']);
     }
 
     protected function auditedModel(): Model
@@ -110,6 +122,34 @@ class BateriaDeAceptacionTest extends AnfitrionTestCase
             $this->assertStringContainsString(Audit::PROTECTION_MESSAGE, (string) $this->rechazo($dueno, "UPDATE audits SET event = 'alterado'"));
             $this->assertStringContainsString(Activity::PROTECTION_MESSAGE, (string) $this->rechazo($dueno, 'DELETE FROM activity_log'));
         });
+    }
+
+    /** Falla por cada cosa que nadie ha decidido, y dice cuál con el nombre completo de la clase. */
+    public function test_un_modelo_sin_decidir_la_pone_en_rojo_y_lo_nombra(): void
+    {
+        $decidido = ActivityCatalog::excluidos();
+
+        foreach ([
+            'Falta decidir si se registran' => [Nota::class, Arr::except($decidido, Nota::class)],
+            'No se pudieron cargar' => [Huerfano::class, Arr::except($decidido, Huerfano::class)],
+            'Están excluidos y se registran igual' => [Pedido::class, [...$decidido, Pedido::class => 'Trae datos de salud.']],
+        ] as $mensaje => [$clase, $motivos]) {
+            config(['activity.excluded' => $motivos]);
+
+            $error = $this->error(fn () => $this->test_cada_modelo_se_registra_o_se_excluye_con_su_motivo());
+
+            $this->assertInstanceOf(AssertionFailedError::class, $error);
+            $this->assertStringContainsString($mensaje, $error->getMessage());
+            $this->assertStringContainsString($clase, $error->getMessage());
+        }
+    }
+
+    /** Un anfitrión cuyas clases no se encuentran no puede salir en verde: se salta y lo dice. */
+    public function test_sin_modelos_a_la_vista_no_da_la_decision_por_buena(): void
+    {
+        $this->app->instance(HostModels::class, new HostModels([]));
+
+        $this->assertInstanceOf(SkippedTest::class, $this->error(fn () => $this->test_cada_modelo_se_registra_o_se_excluye_con_su_motivo()));
     }
 
     /** Las verificaciones guardan sus cabezas en el disco `local`: el de verdad no se toca. */

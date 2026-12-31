@@ -11,9 +11,9 @@ use Zygma\Trace\Models\Audit;
 use Zygma\Trace\Support\AuditTagsResolver;
 use Zygma\Trace\Support\DatabaseServer;
 use Zygma\Trace\Support\HostModels;
+use Zygma\Trace\Support\ModelDecisions;
 use Zygma\Trace\Support\RolePackage;
 use Illuminate\Console\Command;
-use Illuminate\Database\ClassMorphViolationException;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
@@ -248,29 +248,20 @@ class Survey extends Command
     private function deLosModelos(array $modelos, array $ilegibles): array
     {
         $nombres = fn (array $cuales): string => implode(', ', array_map(class_basename(...), $cuales));
-        [$registrados, $sinRegistro] = Arr::partition($modelos, fn (Model $modelo): bool => $modelo instanceof Auditable);
-        $sinAlias = array_filter($modelos, $this->sinAlias(...));
-        $conLimite = array_filter($registrados, fn (Auditable $modelo): bool => $modelo->getAuditThreshold() > 0);
+        $decididos = ModelDecisions::of($modelos, $ilegibles);
+        $registrados = count($decididos->recorded);
+        $conLimite = array_filter($modelos, fn (Model $modelo): bool => $modelo instanceof Auditable && $modelo->getAuditThreshold() > 0);
+        $motivos = array_map(fn (string $clase, string $motivo): string => class_basename($clase)." ({$motivo})", array_keys($decididos->excluded), $decididos->excluded);
 
         return array_values(array_filter([
             $modelos === [] ? new Finding(Severity::Note, 'No hay modelos en las carpetas que carga tu composer.json.') : null,
-            $registrados === [] ? null : new Finding(Severity::Note, 'Se '.(count($registrados) === 1 ? 'registra' : 'registran').' '.count($registrados).' de '.count($modelos)." modelos: {$nombres($registrados)}."),
-            $sinRegistro === [] ? null : new Finding(Severity::Warning, "No se registran, y nada dice si es a propósito: {$nombres($sinRegistro)}."),
-            $sinAlias === [] ? null : new Finding(Severity::Warning, "Sin alias: {$nombres($sinAlias)}. Cada registro guarda el nombre completo de la clase y después no se puede corregir: si la clase cambia de carpeta, su historia se queda atrás. "
-                .'Dales un alias con Relation::morphMap() antes de migrar. Los que ya tienen historia se dejan así, y si un día se mudan, su alias es el nombre viejo de la clase.'),
+            $registrados === 0 ? null : new Finding(Severity::Note, 'Se '.($registrados === 1 ? 'registra' : 'registran')." {$registrados} de {$decididos->count()} modelos: {$nombres($decididos->recorded)}."),
+            $motivos === [] ? null : new Finding(Severity::Note, 'Se '.(count($motivos) === 1 ? 'excluye' : 'excluyen').' con su motivo: '.implode(', ', $motivos).'.'),
+            $decididos->pending === [] ? null : new Finding(Severity::Warning, "No se registran, y nada dice si es a propósito: {$nombres($decididos->pending)}."),
+            $decididos->aliasWarning(conPendientes: true),
             $conLimite === [] ? null : Finding::failure("owen-it guarda solo los últimos registros de {$nombres($conLimite)} y borra los demás. La base rechaza ese borrado, y el modelo deja de poder guardarse. Pon audit.threshold en 0 y quita \$auditThreshold de esos modelos."),
-            $ilegibles === [] ? null : new Finding(Severity::Note, 'No se pudieron cargar, así que no se sabe si son modelos: '.implode(', ', $ilegibles).'.'),
+            $decididos->unreadable === [] ? null : new Finding(Severity::Note, 'No se pudieron cargar, así que no se sabe si son modelos: '.implode(', ', $decididos->unreadable).'.'),
         ]));
-    }
-
-    private function sinAlias(Model $modelo): bool
-    {
-        try {
-            return $modelo->getMorphClass() === $modelo::class;
-        } catch (ClassMorphViolationException) {
-            // Con enforceMorphMap, Laravel no contesta: lanza.
-            return true;
-        }
     }
 
     /** @return list<Finding> */

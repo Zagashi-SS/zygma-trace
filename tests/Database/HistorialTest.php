@@ -11,6 +11,7 @@ use Zygma\Trace\Models\Audit;
 use Zygma\Trace\Support\SecretRedactor;
 use Zygma\Trace\Support\Trace;
 use Zygma\Trace\Tests\Support\Cliente;
+use Zygma\Trace\Tests\Support\ClienteMudado;
 use Zygma\Trace\Tests\Support\Ficha;
 use Zygma\Trace\Tests\Support\Usuario;
 use Zygma\Trace\Tests\Support\UsuarioConFicha;
@@ -127,6 +128,26 @@ class HistorialTest extends HistoriaTestCase
         // Sin usuario en la fila, quien corrió el comando: es una cuenta del sistema, no un usuario.
         $this->assertSame([null, null], [$deConsola->actor?->type, $deConsola->actor?->id]);
         $this->assertSame(posix_getpwuid(posix_geteuid())['name'] ?? (string) posix_geteuid(), $deConsola->actor?->name);
+    }
+
+    /** El nombre de la clase queda sellado en la cadena: lo que se muda es la clase, no sus filas. */
+    public function test_una_clase_que_se_muda_conserva_su_historia_si_su_alias_es_el_nombre_viejo(): void
+    {
+        $id = Cliente::create(['nombre' => 'Pepe'])->getKey();
+        $this->assertSame(0, ClienteMudado::findOrFail($id)->audits()->count(), 'Sin alias, lo de antes se queda con el nombre viejo.');
+
+        try {
+            Relation::morphMap([Cliente::class => ClienteMudado::class]);
+            $cliente = ClienteMudado::findOrFail($id);
+            $cliente->update(['nombre' => 'José']);
+
+            $this->assertSame(['created', 'updated'], $cliente->audits()->orderBy('id')->pluck('event')->all());
+            $this->assertInstanceOf(ClienteMudado::class, $cliente->audits()->oldest('id')->first()?->auditable);
+            $this->assertCount(2, RecordHistory::of($cliente)->entries());
+            $this->assertNull(Audit::verifyChain()['broken']);
+        } finally {
+            Relation::morphMap([], false);
+        }
     }
 
     public function test_sin_usuario_ni_operador_no_hay_actor(): void

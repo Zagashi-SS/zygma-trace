@@ -149,11 +149,25 @@ deciden ahora, porque después de la primera fila ya no se pueden corregir:
 
 - **La historia que ya hay.** Si `audits` tiene filas que importan, sigue
   [Si `audits` ya tiene filas](#si-audits-ya-tiene-filas) en lugar del paso 4.
-- **El alias de cada modelo.** Cada registro guarda el nombre de la clase y la
-  cadena lo sella. Con un alias en `Relation::morphMap()`, la clase puede
-  cambiar de carpeta sin dejar atrás su historia. Un modelo que ya tiene filas
-  se queda como está, y si un día se muda, su alias es el nombre viejo de la
-  clase.
+- **El alias de cada modelo.** Cada registro sella el nombre completo de la
+  clase. Si la clase cambia de carpeta, lo de antes se queda con el nombre viejo
+  y deja de salir en su historia. Un alias lo evita. Se declara en el `boot()` de
+  un provider con `Relation::morphMap()`, y cuál es depende de si el sistema ya
+  tiene datos:
+  - **Ya tiene datos:** el nombre que la clase tiene hoy, como texto:
+    `Relation::morphMap(['App\Models\Contact' => Contact::class])`. No cambia lo
+    que ya está guardado. El día que la mudes solo cambia el lado derecho.
+  - **Es nuevo:** puede ser uno corto, como `'contact' => Contact::class`. Es lo
+    que hace el boilerplate. Con datos no sirve: las filas que ya guardan el
+    nombre completo se quedarían sin su modelo, en la auditoría y en cualquier
+    otra relación polimórfica, como los roles de cada usuario.
+
+  Un modelo que vas a excluir en el paso 12 no lo necesita, salvo los usuarios y
+  los que tienen roles o permisos: cada fila guarda quién hizo el cambio, y un
+  cambio de rol se registra a nombre de quien lo recibe.
+
+Los modelos que no se registran también salen como `DECIDE`, y esos esperan al
+paso 12.
 
 ## 2. Publicar la configuración
 
@@ -588,6 +602,9 @@ El doctor revisa lo que una prueba no ve y dice cómo arreglar cada cosa. Tiene
 que terminar en «Sin fallas.». En `production` cualquier falla da un código de
 salida distinto de cero; fuera de ahí las fallas salen como avisos.
 
+Hasta el paso 12 avisa de los modelos pendientes, los que nadie registra ni
+excluye. Ese aviso no cuenta como falla.
+
 Aquí lo logra porque las cadenas siguen vacías, y una cadena vacía no guarda
 cabeza. En cuanto entra su primera fila, la cadena tiene filas y ninguna cabeza,
 y el doctor lo da por falla hasta que se verifique: en `production`, un
@@ -620,7 +637,8 @@ El paquete trae sus pruebas de aceptación para que corran en tu sistema, con un
 modelo tuyo y en tu base de pruebas. Comprueban lo que el doctor no ve: que
 crear, editar, borrar y restaurar dejan su registro encadenado, que un cambio
 cuya auditoría falla no queda, que los accesos se anotan, que la base rechaza
-alterar el registro y que las verificaciones delatan una fila tocada.
+alterar el registro, que las verificaciones delatan una fila tocada y que no
+queda un modelo sin decidir.
 
 **La batería borra todo lo que haya en `audits` y en `activity_log` de la base
 contra la que corre.** Lo hace al empezar y al terminar cada prueba: la cuenta
@@ -667,7 +685,34 @@ así, con `$this->getConnection()->transaction(…)`, o traer el del trait con o
 nombre y llamarlo. Si no hace ninguna, el cambio queda fuera de la transacción y
 nada lo avisa. La batería sí: «El borrado quedó sin su auditoría».
 
-Después, la prueba. Usa el `TestCase` de tu sistema y declara cinco cosas: el
+Después, los demás modelos. Cada uno se registra o se excluye con su motivo, y la
+batería sale en rojo si queda alguno pendiente. No hay que registrarlos todos: lo
+que se registra ya no se puede borrar. Hay que decidirlos, para que uno sin
+registrar no sea un olvido. La exclusión va en el provider de su módulo, con
+`ActivityCatalog::exclude([Modelo::class => 'por qué no'])`, y sin motivo no se
+acepta.
+
+El comando excluye los dos que el boilerplate no registra. Si en tu sistema
+importa quién los cambió, regístralos como el de arriba y quítalos de la lista.
+
+```bash
+proveedor=app/Modules/Platform/PlatformServiceProvider.php
+if grep -q 'ActivityCatalog::exclude' "$proveedor"; then
+    echo "$proveedor ya dice qué modelos excluye."
+elif [ "$(grep -cE '^        Relation::morphMap\(\[$' "$proveedor")" -eq 1 ]; then
+    sed -i -E '/^        Relation::morphMap\(\[$/i\        \\Zygma\\Trace\\ActivityCatalog::exclude([\n            Models\\DatabaseNotification::class => \x27Es el aviso que recibe cada persona, no un dato del sistema.\x27,\n            Models\\Setting::class => \x27Solo guarda el nombre y las imágenes del sistema.\x27,\n        ]);\n' \
+        "$proveedor"
+else
+    echo "$proveedor no es como lo espera este comando: excluye tus modelos a mano." >&2
+    false
+fi
+```
+
+Excluir no apaga nada: un modelo que owen-it audita se sigue registrando aunque
+esté en la lista, y la batería también lo da por falla. Una clase que no carga
+cuenta como pendiente, porque no se sabe si es un modelo.
+
+Y la prueba. Usa el `TestCase` de tu sistema y declara cinco cosas: el
 nombre de tu base de pruebas, una instancia válida y sin guardar del modelo, lo
 que cambia la edición, y las dos conexiones del paso 7: la de la cuenta que
 migra y la de la app.
@@ -859,6 +904,15 @@ pruebas fijada en tu `phpunit.xml` con `<server>`, desde aquí es
 Lo que sigue no lo hace un paso de la guía: se escribe en el código de tu
 sistema, o espera una decisión tuya.
 
+- **Un modelo nuevo.** Nace pendiente, y la batería sale en rojo hasta que se
+  registra o se excluye con su motivo, como en el paso 12. Si se registra, dale
+  su alias antes de su primera fila, como en el paso 1: el doctor avisa de los
+  que no lo tienen.
+- **Mudar un modelo de carpeta.** Su alias no se toca, solo la clase a la que
+  apunta. Si no tenía, declara el nombre viejo en el mismo cambio que lo muda:
+  `Relation::morphMap(['App\Models\Contact' => \App\Modules\Contacts\Models\Contact::class])`.
+  Lo que se guarde entre la mudanza y el alias queda con el nombre nuevo, y no se
+  puede corregir.
 - **Los demás modelos auditados.** El paso 12 deja uno. Cada modelo que owen-it
   audita usa `Models\Concerns\SavesWithItsAudit`, o `SoftDeletesWithItsAudit`
   si tiene papelera: el cambio y su auditoría van en la misma transacción, y si
@@ -1037,6 +1091,9 @@ Por qué así:
   `varchar` del paquete. Si algo no cuadra, o si `Audit::verifyChain()` trae
   una fila rota, la migración lanza y la copia se revierte entera.
 
+La copia conserva `auditable_type` como estaba. Por eso el alias de estos modelos
+es el nombre que su clase tiene hoy, como dice el paso 1.
+
 Después, la cadena tiene filas y ninguna cabeza: corre a mano
 `php artisan audits:verify`, como dice el paso 11. La tabla vieja queda como
 respaldo, sin protección y fuera de la cadena.
@@ -1101,8 +1158,6 @@ pruebas del paquete lo revierten y lo vuelven a migrar en los tres motores.
   `REVOKE`**: ahí la app vuelve a tener `UPDATE` y `DELETE` sobre `audits` y
   `activity_log`, y la frena solo el disparador. La base del sistema no cambia.
 - El SQL del paquete no respeta el prefijo de tablas de la conexión (DTR-24).
-- `activity:verify` se detiene sin nombrar la fila si un hecho trae un tipo que
-  ningún módulo registra, por ejemplo uno retirado (DTR-25).
 - El borrado de un modelo sin papelera no lleva el tag `borrado:definitivo`
   (DTR-26).
 - **En MySQL y en MariaDB, el doctor no ve un `UPDATE` dado por columna**

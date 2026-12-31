@@ -10,6 +10,8 @@ use Zygma\Trace\Enums\AccessActivity;
 use Zygma\Trace\Models\Audit;
 use Zygma\Trace\Tests\Support\HechoDePrueba;
 use Zygma\Trace\Tests\TestCase;
+use InvalidArgumentException;
+use PHPUnit\Framework\Attributes\TestWith;
 
 /** Lo que cada módulo le declara a la actividad, y lo que el paquete ya trae. */
 class ActivityCatalogTest extends TestCase
@@ -60,6 +62,38 @@ class ActivityCatalogTest extends TestCase
         ActivityCatalog::intents('App\\Livewire\\Contactos');
 
         $this->assertSame(['App\\Livewire\\Contactos'], config('activity.intents.modulos'));
+    }
+
+    public function test_cada_modulo_excluye_sus_modelos_con_su_motivo(): void
+    {
+        ActivityCatalog::exclude(['App\\Models\\ContactImportRow' => 'Se borra al terminar la importación.']);
+        ActivityCatalog::exclude(['App\\Models\\Setting' => 'Solo guarda la apariencia.']);
+
+        $this->assertSame(
+            ['App\\Models\\ContactImportRow' => 'Se borra al terminar la importación.', 'App\\Models\\Setting' => 'Solo guarda la apariencia.'],
+            ActivityCatalog::excluidos(),
+        );
+    }
+
+    /**
+     * Sin el motivo no se distingue una decisión de un olvido, que es lo único que se quiere saber.
+     *
+     * @param  array<array-key, mixed>  $motivos
+     */
+    #[TestWith([['App\\Models\\Setting']])]
+    #[TestWith([['App\\Models\\Setting' => '']])]
+    #[TestWith([['App\\Models\\Setting' => "  \n"]])]
+    #[TestWith([['App\\Models\\Setting' => null]])]
+    public function test_una_exclusion_sin_motivo_no_se_acepta(array $motivos): void
+    {
+        try {
+            ActivityCatalog::exclude(['App\\Models\\ContactImportRow' => 'Se borra al terminar.', ...$motivos]);
+            $this->fail('Aceptó una exclusión sin motivo.');
+        } catch (InvalidArgumentException $error) {
+            $this->assertStringContainsString('App\\Models\\Setting', $error->getMessage());
+        }
+
+        $this->assertSame([], ActivityCatalog::excluidos());
     }
 
     /** @param  list<array<string, mixed>>|null  $filas */

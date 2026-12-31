@@ -13,6 +13,8 @@ use Zygma\Trace\Diagnostics\TableShape;
 use Zygma\Trace\Engines\Engine;
 use Zygma\Trace\Models\Audit;
 use Zygma\Trace\Support\AuditTagsResolver;
+use Zygma\Trace\Support\HostModels;
+use Zygma\Trace\Support\ModelDecisions;
 use Zygma\Trace\Support\RolePackage;
 use Illuminate\Console\Command;
 use Illuminate\Database\Connection;
@@ -84,6 +86,7 @@ class Doctor extends Command
             ...$this->delMotor(),
             ...$this->deLaCadena(),
             ...$this->deOwenIt(),
+            ...$this->deLosModelos(),
             ...$this->deLosRoles(),
             ...$this->delAnfitrion(),
         ];
@@ -171,6 +174,36 @@ class Doctor extends Command
                 ? Finding::failure("audit.threshold es {$limite}: owen-it borra los registros que pasan de ese número, la base lo rechaza y el modelo deja de poder guardarse. En config/audit.php, pon `threshold` en 0.")
                 : Finding::ok('owen-it no borra registros viejos.'),
         ];
+    }
+
+    /**
+     * Un modelo sin decidir es un aviso y no una falla: detener un despliegue
+     * por eso llevaría a registrarlo sin mirar. Quien falla es la batería.
+     *
+     * @return list<Finding>
+     */
+    private function deLosModelos(): array
+    {
+        $codigo = $this->laravel->make(HostModels::class);
+        $modelos = ModelDecisions::of($codigo->all(), $codigo->unreadable);
+        $nombres = fn (array $clases): string => implode(', ', array_map(class_basename(...), $clases));
+        [$registrados, $excluidos, $pendientes, $ilegibles] = array_map(count(...), [$modelos->recorded, $modelos->excluded, $modelos->pending, $modelos->unreadable]);
+        $total = $modelos->count();
+
+        $cuenta = "De {$total} ".($total === 1 ? 'modelo' : 'modelos').", {$registrados} ".($registrados === 1 ? 'se registra' : 'se registran')
+            .", {$excluidos} ".($excluidos === 1 ? 'se excluye' : 'se excluyen').' con su motivo'
+            ." y {$pendientes} ".($pendientes === 1 ? 'está pendiente' : 'están pendientes');
+
+        return array_values(array_filter([
+            match (true) {
+                $total === 0 => new Finding(Severity::Note, 'No hay modelos en las carpetas que carga tu composer.json: no se puede decir si alguno falta de registrar.'),
+                $pendientes === 0 => Finding::ok("{$cuenta}."),
+                default => new Finding(Severity::Warning, "{$cuenta}: {$nombres($modelos->pending)}. Nada dice si es a propósito. Haz que owen-it los audite, o exclúyelos con su motivo desde el provider de su módulo, con ActivityCatalog::exclude()."),
+            },
+            $modelos->contradicted === [] ? null : new Finding(Severity::Warning, "{$nombres($modelos->contradicted)} ".(count($modelos->contradicted) === 1 ? 'está excluido y se registra igual' : 'están excluidos y se registran igual').': excluir no apaga owen-it. Quítale la auditoría al modelo, o quita la exclusión.'),
+            $modelos->aliasWarning(),
+            $ilegibles === 0 ? null : new Finding(Severity::Note, "{$ilegibles} ".($ilegibles === 1 ? 'clase no se pudo cargar, así que no se sabe si es un modelo' : 'clases no se pudieron cargar, así que no se sabe si son modelos').'. Las nombra php artisan activity:survey.'),
+        ]));
     }
 
     /** @return list<Finding> */
